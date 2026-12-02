@@ -1,16 +1,29 @@
 name: astrbot_plugin_rule_sentinel
 display_name: 群规守卫
+short_desc: 用自然语言群规管理 QQ 群, 模型判定并记录违规处置
 desc: 基于自然语言群规的 QQ 群管理插件, 支持模型判定, 规则配置, 判定记录和群管理动作
-version: 1.4.0
+version: 1.4.1
 author: hayston1001
 astrbot_version: ">=4.29.3"
 support_platforms:
   - qq_official
   - qq_official_webhook
+views:
+  - name: management
+    target: plugin_page
+    title: 群规守卫
+    description: 管理群规则, 监控, 判定记录, 群管理和通知接收人
+category: utility
 repo: https://github.com/Hayston1001/astrbot_plugin_rule_sentinel
+links:
+  homepage: https://github.com/Hayston1001/astrbot_plugin_rule_sentinel
+  issues: https://github.com/Hayston1001/astrbot_plugin_rule_sentinel/issues
+  documentation: https://github.com/Hayston1001/astrbot_plugin_rule_sentinel/blob/main/README.md
 social_link: https://github.com/Hayston1001
 tags:
   - 规则
+  - 群规
   - 群聊
+  - QQ
   - 管理
   - LLM
