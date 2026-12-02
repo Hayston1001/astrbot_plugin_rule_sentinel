@@ -1,10 +1,14 @@
-"""Check the passive group listener against the real AstrBot 4.29.3 stages.
+"""Check the passive group listener against the real AstrBot stages.
 
 Registers a handler shaped exactly like ``main.capture_group_message`` (a single
 ``EventMessageType.GROUP_MESSAGE`` filter) and drives synthetic QQ group events
 through the real waking, content-safety and star-request stages. It shows that
 an ordinary, non-waking group message reaches the handler, and that a message
 the content-safety stage blocked never does.
+
+The same stages cover AstrBot 4.29 and 4.30: 4.30 resolves the effective config
+through the plugin manager and wraps handlers with ``plugin_scope``, so the
+synthetic context and registry entry carry the fields each version reads.
 
 The handler registry entry, event and configuration are synthetic. No adapter,
 server, real session store or model is started.
@@ -14,6 +18,7 @@ import asyncio
 import os
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -67,9 +72,13 @@ def main():
 
         async def run(text):
             calls.clear()
+            config = {"platform_settings": {}, "admins_id": [], "wake_prefix": ["!"]}
             check = waking.WakingCheckStage()
-            check.ctx = SimpleNamespace(astrbot_config={"platform_settings": {}, "admins_id": [],
-                                                       "wake_prefix": ["!"]})
+            # AstrBot 4.30 resolves the effective config through the plugin
+            # manager instead of the global config object.
+            check.ctx = SimpleNamespace(astrbot_config=config,
+                plugin_manager=SimpleNamespace(context=SimpleNamespace(
+                    get_config=lambda *, umo: config)))
             check.no_permission_reply = True
             check.friend_message_needs_wake_prefix = False
             check.ignore_bot_self_message = False
@@ -83,7 +92,10 @@ def main():
             await star.initialize(SimpleNamespace(
                 astrbot_config={"provider_settings": {"prompt_prefix": "", "identifier": False}}))
             event = await make_event(text)
-            with patch.object(waking.SessionPluginManager, "filter_handlers_by_session", identity_filter):
+            # AstrBot 4.30 removed the per-session handler filter.
+            session_patch = (patch.object(waking.SessionPluginManager, "filter_handlers_by_session", identity_filter)
+                             if hasattr(waking, "SessionPluginManager") else nullcontext())
+            with session_patch:
                 await check.process(event)
                 activated = len(event.get_extra("activated_handlers", []))
                 if not event.is_stopped():
@@ -95,7 +107,10 @@ def main():
             return event, activated, list(calls)
 
         async def probe():
-            star_map[plugin_path] = SimpleNamespace(name="probe", display_name="Probe", activated=True)
+            # ``reserved`` is read by 4.30's waking stage and ``plugin_id`` by
+            # its star-request stage's ``plugin_scope``.
+            star_map[plugin_path] = SimpleNamespace(name="probe", display_name="Probe", activated=True,
+                                                    reserved=False, plugin_id=None)
             star_handlers_registry.append(handler)
             try:
                 event, activated, seen = await run("ordinary chat")

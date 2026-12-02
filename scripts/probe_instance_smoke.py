@@ -45,7 +45,7 @@ async def run(root):
 
     from astrbot.core import LogBroker, db_helper
     from astrbot.core.agent.run_context import ContextWrapper
-    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+    from scripts.astrbot_compat import function_tool_executor
     import astrbot.core.core_lifecycle as lifecycle_module
     from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
     from astrbot.core.platform.message_type import MessageType
@@ -53,6 +53,8 @@ async def run(root):
     from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import QQOfficialMessageEvent
     from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import PatchedGroupMessage, QQOfficialPlatformAdapter
     from astrbot.core.provider.entities import ProviderRequest
+
+    FunctionToolExecutor = function_tool_executor()
 
     async def no_update():
         pass

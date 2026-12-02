@@ -237,8 +237,9 @@ class RequestToolTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict("os.environ", {"ASTRBOT_ROOT": temp.name}))
         from astrbot.core.agent.run_context import ContextWrapper
         from astrbot.core.agent.tool import FunctionTool, ToolSet
-        from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+        from scripts.astrbot_compat import function_tool_executor
 
+        FunctionToolExecutor = function_tool_executor()
         tool, wrapper = await self.check_tool(FunctionTool, ToolSet)
         context = ContextWrapper(context=wrapper.context, tool_call_timeout=5)
         results = [result async for result in FunctionToolExecutor.execute(tool, context, topic="status")]

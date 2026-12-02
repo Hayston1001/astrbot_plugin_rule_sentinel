@@ -18,11 +18,19 @@ async function tick(duration) {
   }
   now = end;
 }
+const styleWrites = [];
 function node() {
   let text = "";
   const classes = new Set();
+  const style = new Map();
   return {value: "", checked: false, children: [], handlers: {}, attributes: {}, hidden: false,
     classList: {add(value) { classes.add(value); }, remove(value) { classes.delete(value); }, contains(value) { return classes.has(value); }},
+    // AstrBot 4.30's bridge applies theme tokens through inline styles.
+    style: {
+      setProperty(name, value) { style.set(name, String(value)); styleWrites.push([name, String(value)]); },
+      removeProperty(name) { style.delete(name); },
+      getPropertyValue(name) { return style.get(name) ?? ""; },
+    },
     set textContent(value) { text = value; this.children = []; }, get textContent() { return text; },
     appendChild(child) { child.parent = this; this.children.push(child); },
     insertBefore(child, anchor) { child.parent = this; const i = anchor ? this.children.indexOf(anchor) : this.children.length; this.children.splice(i, 0, child); },
@@ -71,6 +79,15 @@ globalThis.window = {location: {origin: "http://local"}, parent,
 function dispatch(kind) { for (const listener of listeners[kind] || []) listener(); }
 vm.runInThisContext(await readFile(process.argv[3], "utf8"));
 post({kind: "context", context: {}});
+// The 4.30 bridge mirrors host colors as inline custom properties; older
+// bridges do not, so only assert the shape when anything was written.
+for (const [name, value] of styleWrites) {
+  assert.match(name, /^(color-scheme|--astrbot-color-[a-z-]+)$/);
+  assert.ok(value.length > 0, `empty inline style ${name}`);
+}
+if (styleWrites.length) {
+  assert.ok(styleWrites.some(([name]) => name === "color-scheme"), "bridge did not mirror color-scheme");
+}
 const source = await readFile(process.argv[2]);
 await import("data:text/javascript;base64," + source.toString("base64"));
 for (let i = 0; i < 20; i++) await Promise.resolve();

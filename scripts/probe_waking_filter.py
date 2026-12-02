@@ -1,13 +1,16 @@
 """Compare an unregistered probe against AstrBot's actual waking stage offline.
 
-The handler registry and session filter are replaced only in this subprocess.
-No adapter, server, persistent session manager or model is started.
+The handler registry and, on AstrBot 4.29, the session filter are replaced only
+in this subprocess. AstrBot 4.30 reads the plugin set from the effective
+config, so the synthetic context supplies it. No adapter, server, persistent
+session manager or model is started.
 """
 
 import asyncio
 import os
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -42,7 +45,8 @@ def main():
         async def identity_filter(event, handlers):
             return handlers
 
-        async def run_case(text, *, probe, other_handler=False, observer_fails=False, waiter=False):
+        async def run_case(text, *, probe, other_handler=False, observer_fails=False, waiter=False,
+                           plugin_set=None):
             seen, failures, scheduled = [], [], []
             def observe(event):
                 snapshot = extract(event, is_management_command=lambda text: False, text_segment_types=(Plain, At))
@@ -58,9 +62,15 @@ def main():
             if probe:
                 handlers.append(SimpleNamespace(handler_module_path="probe.main", handler_full_name="probe",
                                                 event_filters=[make_filter(CustomFilter, binding)()]))
+            config = {"platform_settings": {}, "admins_id": [], "wake_prefix": ["!"]}
+            if plugin_set is not None:
+                config["plugin_set"] = plugin_set
             check = waking.WakingCheckStage()
-            check.ctx = SimpleNamespace(astrbot_config={"platform_settings": {}, "admins_id": [],
-                                                       "wake_prefix": ["!"]})
+            # AstrBot 4.30 resolves the effective config through the plugin
+            # manager instead of the global config object.
+            check.ctx = SimpleNamespace(astrbot_config=config,
+                plugin_manager=SimpleNamespace(context=SimpleNamespace(
+                    get_config=lambda *, umo: config)))
             check.no_permission_reply = True
             check.friend_message_needs_wake_prefix = False
             check.ignore_bot_self_message = False
@@ -71,12 +81,16 @@ def main():
             future = asyncio.get_running_loop().create_future()
             filters = [SimpleNamespace(filter=lambda event: "session")] if waiter else []
             sessions = {"session": SimpleNamespace(session_controller=SimpleNamespace(future=future))} if waiter else {}
+            # AstrBot 4.30 removed the per-session handler filter; plugin
+            # enablement now comes from the effective config.
+            session_patch = (patch.object(waking.SessionPluginManager, "filter_handlers_by_session", identity_filter)
+                             if hasattr(waking, "SessionPluginManager") else nullcontext())
             with patch.object(waking.star_handlers_registry, "get_handlers_by_event_type", return_value=handlers), \
-                    patch.object(waking.SessionPluginManager, "filter_handlers_by_session", identity_filter), \
+                    session_patch, \
                     patch.object(waking, "FILTERS", filters), patch.object(waking, "USER_SESSIONS", sessions):
                 await check.process(event)
             state = (event.is_wake, event.is_at_or_wake_command, event.is_stopped(), event.message_str,
-                     len(event.get_extra("activated_handlers")), len(scheduled), future.done())
+                     len(event.get_extra("activated_handlers")), len(scheduled), future.done(), event.plugins_name)
             return state, seen, failures
 
         async def probe():
@@ -88,6 +102,13 @@ def main():
                 failed, seen, failures = await run_case(text, probe=True, other_handler=other,
                                                         observer_fails=True, waiter=waiter)
                 assert failed == baseline and seen == [text] and failures == [True]
+
+            # Both versions gate handlers by the configured plugin set; the
+            # effective config is where 4.30 reads it.
+            limited, _, _ = await run_case("ordinary", probe=False, plugin_set=["some_other_plugin"])
+            assert limited[-1] == ["some_other_plugin"], limited
+            unrestricted, _, _ = await run_case("ordinary", probe=False, plugin_set=["*"])
+            assert unrestricted[-1] is None, unrestricted
 
         asyncio.run(probe())
     print("Synthetic waking-stage comparison passed; no real registry or platform started.")

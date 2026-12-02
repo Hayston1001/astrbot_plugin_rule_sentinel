@@ -18,7 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="sentinel-provider-probe-") as root:
+    # AstrBot 4.30 can still hold data_v4.db open on Windows; a locked leftover
+    # file must not turn a passing probe into a failure. Assertions above still
+    # raise normally.
+    with tempfile.TemporaryDirectory(prefix="sentinel-provider-probe-", ignore_cleanup_errors=True) as root:
         os.environ["ASTRBOT_ROOT"] = root
         from astrbot.core.provider.entities import LLMResponse
         from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial

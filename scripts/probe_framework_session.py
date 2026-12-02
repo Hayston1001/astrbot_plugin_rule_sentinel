@@ -2,12 +2,20 @@
 
 Session storage and configuration manager are fakes; this is not a running
 AstrBot instance or proof that a passive listener can be enabled safely.
+
+AstrBot 4.29 keeps per-session service and plugin toggles in
+``SessionServiceManager`` / ``SessionPluginManager``. AstrBot 4.30 removed both:
+the session status stage only rejects ``platform_settings.id_blacklist``, and
+plugin enablement comes from the effective config (``plugin_set`` /
+``disabled_plugins``). The probe follows the installed version instead of
+skipping the comparison.
 """
 
 import asyncio
 import os
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -28,8 +36,13 @@ def main():
             PatchedGroupMessage, QQOfficialPlatformAdapter,
         )
         from astrbot.core.star.context import Context
-        from astrbot.core.star import session_llm_manager, session_plugin_manager
         from sentinel.framework_session_gate import build_astrbot_session_gate
+
+        try:
+            from astrbot.core.star import session_llm_manager, session_plugin_manager
+        except ImportError:
+            # AstrBot 4.30 removed both per-session managers.
+            session_llm_manager = session_plugin_manager = None
 
         origin, plugin_name = "p:GroupMessage:g", "astrbot_plugin_rule_sentinel"
 
@@ -67,22 +80,33 @@ def main():
                 "id_whitelist": ["g"], "wl_ignore_admin_on_group": False,
                 "wl_ignore_admin_on_friend": False, "id_whitelist_log": False}}
             class Manager:
+                fail = False
                 def get_conf(self, umo):
                     assert umo == origin
+                    if self.fail:
+                        raise RuntimeError("synthetic configuration failure")
                     return config
-            context = SimpleNamespace(astrbot_config_mgr=Manager())
+            manager = Manager()
+            context = SimpleNamespace(astrbot_config_mgr=manager)
             context.get_config = lambda *, umo: Context.get_config(context, umo)
             gate = build_astrbot_session_gate(context, plugin_name)
             async def existing_conversation(umo):
                 return "existing"
             conversation = SimpleNamespace(get_curr_conversation_id=existing_conversation)
             stage_context = SimpleNamespace(astrbot_config=config,
-                plugin_manager=SimpleNamespace(context=SimpleNamespace(conversation_manager=conversation)))
-            with patch.object(session_llm_manager, "sp", store), patch.object(session_plugin_manager, "sp", store):
+                plugin_manager=SimpleNamespace(context=SimpleNamespace(
+                    conversation_manager=conversation, get_config=lambda *, umo: config)))
+            with ExitStack() as stack:
+                if session_llm_manager is not None:
+                    stack.enter_context(patch.object(session_llm_manager, "sp", store))
+                    stack.enter_context(patch.object(session_plugin_manager, "sp", store))
+                # The whitelist stage still reads the global platform settings
+                # on both versions; the gate must agree with it.
                 for whitelist, session_enabled, plugin_disabled, expected in (
-                    (["g"], True, False, True), ([origin], True, False, True),
-                    ([], True, False, True), (["other"], True, False, False),
-                    (["g"], False, False, False), (["g"], True, True, False)):
+                        (["g"], True, False, True), ([origin], True, False, True),
+                        ([], True, False, True), (["other"], True, False, False),
+                        (["g"], False, False, False if session_llm_manager else True),
+                        (["g"], True, True, False if session_plugin_manager else True)):
                     config["platform_settings"]["id_whitelist"] = whitelist
                     store.session_enabled, store.plugin_disabled = session_enabled, plugin_disabled
                     event = await make_event()
@@ -95,8 +119,32 @@ def main():
                         await session_stage.process(event)
                     assert await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin)) is expected
                     assert allowed_whitelist == (not whitelist or "g" in whitelist or origin in whitelist)
-                    if allowed_whitelist:
+                    if allowed_whitelist and session_llm_manager:
+                        # 4.29 stops a disabled session here; 4.30 removed the
+                        # per-session switch and only reads id_blacklist.
                         assert event.is_stopped() is (not session_enabled)
+
+                if session_llm_manager is None:
+                    # AstrBot 4.30: the session status stage rejects blacklisted
+                    # sessions, including the group-id form, and nothing else.
+                    config["platform_settings"]["id_whitelist"] = ["g"]
+                    for blacklist in ([origin], ["g"]):
+                        config["platform_settings"]["id_blacklist"] = blacklist
+                        event = await make_event()
+                        session_stage = SessionStatusCheckStage()
+                        await session_stage.initialize(stage_context)
+                        await session_stage.process(event)
+                        assert event.is_stopped()
+                        assert not await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
+                    config["platform_settings"]["id_blacklist"] = []
+                    store.session_enabled = False
+                    event = await make_event()
+                    session_stage = SessionStatusCheckStage()
+                    await session_stage.initialize(stage_context)
+                    await session_stage.process(event)
+                    assert not event.is_stopped(), "4.30 has no per-session service switch"
+                    assert await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
+                    store.session_enabled = True
 
                 config["platform_settings"]["id_whitelist"] = ["other"]
                 config["platform_settings"]["wl_ignore_admin_on_group"] = True
@@ -109,12 +157,24 @@ def main():
                 assert not event.is_stopped()
                 assert not await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
                 config["platform_settings"]["id_whitelist"] = ["g"]
-                store.fail = True
+                manager.fail = True
                 assert not await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
-                store.fail = False
+                manager.fail = False
+                if session_llm_manager is not None:
+                    store.fail = True
+                    assert not await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
+                    store.fail = False
                 assert not await gate(SimpleNamespace(platform_id="p", group_id="different", session_origin=origin))
                 config["plugin_set"] = ["some_other_plugin"]
                 assert not await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
+                config["plugin_set"] = ["*"]
+                # Both versions read the effective disabled list in the gate.
+                # 4.30's WakingCheckStage applies the same field; 4.29 keeps the
+                # per-session toggle in storage, so this only tightens the gate.
+                config["disabled_plugins"] = [plugin_name]
+                assert not await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
+                config["disabled_plugins"] = []
+                assert await gate(SimpleNamespace(platform_id="p", group_id="g", session_origin=origin))
 
         asyncio.run(probe())
     print("Synthetic AstrBot session gate comparison passed; storage and configuration were mocked.")

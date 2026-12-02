@@ -8,6 +8,16 @@ from unittest.mock import patch
 from sentinel.notification_recipients import PAGE_SIZE, find_notification_recipients
 
 
+def conversation_model(po):
+    """Mirror production: AstrBot 4.30 replaced ``conversations`` with V3."""
+    return getattr(po, "ConversationV3", None) or po.ConversationV2
+
+
+def conversation_umo(model, value):
+    """Build the keyword matching the model's UMO column."""
+    return {"umo": value} if hasattr(model, "umo") else {"user_id": value}
+
+
 @unittest.skipUnless(importlib.util.find_spec("astrbot"), "AstrBot is unavailable")
 class NotificationRecipientTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_sessions_use_astrbot_metadata_for_search_and_paging(self):
@@ -18,7 +28,8 @@ class NotificationRecipientTests(unittest.IsolatedAsyncioTestCase):
 
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         self.addAsyncCleanup(engine.dispose)
-        tables = [po.ConversationV2.__table__, po.UmoAlias.__table__]
+        conversation = conversation_model(po)
+        tables = [conversation.__table__, po.UmoAlias.__table__]
         sender = getattr(po, "UmoSender", None)
         if sender is not None:
             tables.append(sender.__table__)
@@ -34,8 +45,8 @@ class NotificationRecipientTests(unittest.IsolatedAsyncioTestCase):
             po.UmoAlias(umo=group, creator_sender_id="u", auto_name="不应显示"),
             po.UmoAlias(umo="testXYbot:FriendMessage:u", creator_sender_id="u", auto_name="不应显示"),
             po.UmoAlias(umo="test%_bot:FriendMessage: ", creator_sender_id="u", auto_name="不应显示"),
-            po.ConversationV2(platform_id="test%_bot", user_id=private, content=["private message"]),
-            po.ConversationV2(platform_id="test%_bot", user_id="test%_bot:FriendMessage:no-name"),
+            conversation(platform_id="test%_bot", **conversation_umo(conversation, private)),
+            conversation(platform_id="test%_bot", **conversation_umo(conversation, "test%_bot:FriendMessage:no-name")),
         ]
         if sender is not None:
             saved.append(sender(umo=private, sender_id="u", sender_name="重复"))
@@ -83,7 +94,7 @@ class NotificationRecipientTests(unittest.IsolatedAsyncioTestCase):
 
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         self.addAsyncCleanup(engine.dispose)
-        tables = [po.ConversationV2.__table__, po.UmoAlias.__table__]
+        tables = [conversation_model(po).__table__, po.UmoAlias.__table__]
         if getattr(po, "UmoSender", None) is not None:
             tables.append(po.UmoSender.__table__)
         if getattr(po, "PlatformMessageHistory", None) is not None:
@@ -117,3 +128,45 @@ class NotificationRecipientTests(unittest.IsolatedAsyncioTestCase):
         expected_other = "其他实例" if sender is not None else ""
         self.assertEqual((await find_notification_recipients(db, {"other": "qq_official"}, page=1))
                          ["recipients"][0]["nickname"], expected_other)
+
+    async def test_dropped_legacy_conversations_table_is_not_queried(self):
+        """AstrBot 4.30 drops ``conversations`` while its V2 model stays importable.
+
+        Only the table the running AstrBot actually creates is present here. On
+        4.30 that is ``conversations_v3``; querying the legacy model would fail
+        with "no such table: conversations" even though the model imports fine.
+        """
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"ASTRBOT_ROOT": root}))
+        from astrbot.core.db import po
+        from sqlalchemy import inspect
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        conversation = conversation_model(po)
+        tables = [conversation.__table__, po.UmoAlias.__table__]
+        for name in ("UmoSender", "PlatformMessageHistory"):
+            model = getattr(po, name, None)
+            if model is not None:
+                tables.append(model.__table__)
+        async with engine.begin() as connection:
+            await connection.run_sync(lambda db: po.UmoAlias.metadata.create_all(db, tables=tables))
+
+        db = SimpleNamespace(get_db=async_sessionmaker(engine))
+        only_in_conversation = "bot:FriendMessage:conversation-only"
+        saved = [conversation(platform_id="bot", **conversation_umo(conversation, only_in_conversation)),
+                 po.UmoAlias(umo="bot:FriendMessage:alias", creator_sender_id="a", auto_name="别名")]
+        async with db.get_db() as session:
+            session.add_all(saved)
+            await session.commit()
+
+        async with engine.connect() as connection:
+            names = await connection.run_sync(lambda raw: inspect(raw).get_table_names())
+        self.assertIn(conversation.__tablename__, names)
+        self.assertNotIn("conversations" if conversation.__tablename__ == "conversations_v3" else "conversations_v3",
+                         names)
+
+        rows = await find_notification_recipients(db, {"bot": "qq_official"}, page=1)
+        targets = {row["target"] for row in rows["recipients"]}
+        self.assertEqual(targets, {only_in_conversation, "bot:FriendMessage:alias"})

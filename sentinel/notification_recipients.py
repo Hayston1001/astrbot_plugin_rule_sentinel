@@ -5,6 +5,21 @@ MAX_PAGE = 400
 MAX_DISPLAY_NAME_LENGTH = 80
 
 
+def _conversation_source(po):
+    """Return the conversation model and UMO column AstrBot currently stores.
+
+    AstrBot 4.30 writes conversations to ``conversations_v3`` and drops the
+    legacy ``conversations`` table while the old ``ConversationV2`` model stays
+    importable. Prefer the V3 model whenever the module defines it, and fall
+    back to V2 on 4.29.x. The selected model must match what the running
+    AstrBot created, otherwise the query fails with "no such table".
+    """
+    model = getattr(po, "ConversationV3", None)
+    if model is not None:
+        return model, model.umo
+    return po.ConversationV2, po.ConversationV2.user_id
+
+
 def recipient_platforms(context):
     platforms = {}
     for instance in context.platform_manager.get_insts():
@@ -119,13 +134,13 @@ async def find_notification_recipients(db_helper, platforms, *, search="", page=
                      for prefix in prefixes))
 
     alias = po.UmoAlias
-    conversation = po.ConversationV2
+    conversation, conversation_umo = _conversation_source(po)
     sources = [
         select(alias.umo.label("umo"), func.nullif(alias.auto_name, "").label("nickname"),
                func.nullif(alias.user_alias, "").label("alias"), alias.updated_at.label("seen"),
                literal(2).label("priority")).where(private(alias.umo)),
-        select(conversation.user_id, literal(None), literal(None), func.max(conversation.updated_at), literal(0))
-        .where(conversation.platform_id.in_(list(platforms)), private(conversation.user_id)).group_by(conversation.user_id),
+        select(conversation_umo, literal(None), literal(None), func.max(conversation.updated_at), literal(0))
+        .where(conversation.platform_id.in_(list(platforms)), private(conversation_umo)).group_by(conversation_umo),
     ]
     sender = getattr(po, "UmoSender", None)  # AstrBot 4.29.4 and later.
     if sender is not None:

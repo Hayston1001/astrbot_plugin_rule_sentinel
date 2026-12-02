@@ -31,6 +31,12 @@ class FrameworkSessionGateTests(unittest.IsolatedAsyncioTestCase):
         self.settings["plugin_set"] = ["another-plugin"]
         self.assertFalse(await self.gate(self.message))
 
+    async def test_disabled_plugin_list_denies_and_malformed_value_fails_closed(self):
+        self.settings["disabled_plugins"] = ["rule-sentinel"]
+        self.assertFalse(await self.gate(self.message))
+        self.settings["disabled_plugins"] = "rule-sentinel"
+        self.assertFalse(await self.gate(self.message))
+
     async def test_missing_identity_invalid_config_and_exceptions_deny(self):
         self.assertFalse(await self.gate(SimpleNamespace(session_origin=None, group_id="g", platform_id="p")))
         self.assertFalse(await self.gate(SimpleNamespace(session_origin="other:GroupMessage:g", group_id="g", platform_id="p")))
