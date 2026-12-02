@@ -5,6 +5,7 @@
 /.github export-ignore
 /tests export-ignore
 /CONTRIBUTING.md export-ignore
+/scripts/astrbot_compat.py export-ignore
 /scripts/package_plugin.py export-ignore
 /scripts/probe_* export-ignore
 /scripts/run_tests.py export-ignore
