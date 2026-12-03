@@ -52,7 +52,18 @@ globalThis.document = {hidden: false, documentElement: node(), createElement: no
     return elements[id];
   }, addEventListener(k, fn) { (listeners[k] ||= []).push(fn); }};
 let messageHandler;
-const post = (data) => messageHandler({source: parent, origin: "http://local", data: {channel: "astrbot-plugin-page", ...data}});
+// The default run keeps a silent bridge: a normal stream end reaches neither
+// onClose nor onError, which is what AstrBot 4.29.3 does. The second run
+// simulates the closed callback that newer bridges forward.
+const closeMode = process.argv[4] === "closed-callback";
+const closeHandlers = new Map();
+let bridgeForwardsClose = false;
+const post = (data) => {
+  if (closeMode && !bridgeForwardsClose && data.kind === "sse_state" && data.state === "closed") {
+    closeHandlers.get(data.subscriptionId)?.onClose?.();
+  }
+  messageHandler({source: parent, origin: "http://local", data: {channel: "astrbot-plugin-page", ...data}});
+};
 const row = {id: 1, message_id: "m", status: "started", detail: "{}", events: []};
 const parent = {postMessage(message) {
   if (message.kind !== "request") return;
@@ -77,7 +88,18 @@ const parent = {postMessage(message) {
 globalThis.window = {location: {origin: "http://local"}, parent,
   addEventListener(kind, fn) { if (kind === "message") messageHandler = fn; else (listeners[kind] ||= []).push(fn); }};
 function dispatch(kind) { for (const listener of listeners[kind] || []) listener(); }
-vm.runInThisContext(await readFile(process.argv[3], "utf8"));
+const bridgeSource = await readFile(process.argv[3], "utf8");
+bridgeForwardsClose = bridgeSource.includes("onClose");
+vm.runInThisContext(bridgeSource);
+if (closeMode) {
+  const view = globalThis.window.AstrBotPluginView;
+  const subscribe = view.subscribeSSE.bind(view);
+  view.subscribeSSE = async (endpoint, handlers, params) => {
+    const id = await subscribe(endpoint, handlers, params);
+    closeHandlers.set(id, handlers);
+    return id;
+  };
+}
 post({kind: "context", context: {}});
 // The 4.30 bridge mirrors host colors as inline custom properties; older
 // bridges do not, so only assert the shape when anything was written.
@@ -116,13 +138,27 @@ post({kind: "sse_message", subscriptionId: subscriptions[0].subscriptionId, even
 assert.equal(elements["records-body"].children[0].attributes["aria-label"], "查看消息 m 的详情");
 assert.equal(elements["records-body"].children[1].hidden, false);
 assert.equal(elements["records-body"].children[2], unchanged);
-post({kind: "sse_state", subscriptionId: subscriptions[0].subscriptionId, state: "closed"});
-await tick(50000);
-assert.equal(subscriptions.length, 2);
-assert.ok(statusHistory.slice(1).includes("实时 · 重连中"));
-assert.equal(elements["live-status"].textContent, "实时 · 已连接");
-post({kind: "sse_state", subscriptionId: subscriptions[1].subscriptionId, state: "closed"});
-await tick(50000);
+if (closeMode) {
+  // A bridge that forwards closed must reconnect at once, without waiting for
+  // the heartbeat watchdog.
+  post({kind: "sse_state", subscriptionId: subscriptions[0].subscriptionId, state: "closed"});
+  await tick(1);
+  assert.equal(subscriptions.length, 2);
+  assert.ok(statusHistory.slice(1).includes("实时 · 重连中"));
+  assert.equal(elements["live-status"].textContent, "实时 · 已连接");
+  post({kind: "sse_state", subscriptionId: subscriptions[1].subscriptionId, state: "closed"});
+  await tick(1);
+} else {
+  // A silent bridge sends nothing, so the heartbeat watchdog must notice. Only
+  // post a closed state when the bridge ignores it, as AstrBot 4.29.3 does.
+  if (!bridgeForwardsClose) post({kind: "sse_state", subscriptionId: subscriptions[0].subscriptionId, state: "closed"});
+  await tick(50000);
+  assert.equal(subscriptions.length, 2);
+  assert.ok(statusHistory.slice(1).includes("实时 · 重连中"));
+  assert.equal(elements["live-status"].textContent, "实时 · 已连接");
+  if (!bridgeForwardsClose) post({kind: "sse_state", subscriptionId: subscriptions[1].subscriptionId, state: "closed"});
+  await tick(50000);
+}
 assert.equal(elements["live-status"].textContent, "已断开, 使用轮询");
 assert.equal(elements["live-status"].attributes["data-tone"], "warning");
 const prior = requests.filter((r) => r.endpoint === "messages").length;

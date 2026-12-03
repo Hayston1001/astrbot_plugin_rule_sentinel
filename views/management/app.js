@@ -1665,6 +1665,9 @@ function startLive(retry = false) {
   bridge.subscribeSSE("events", {
     onOpen() { if (generation === streamGeneration && !retry) { liveState("connected"); resyncVisible(); } },
     onError() { failLive(generation); },
+    // AstrBot forwards a normal stream end through onClose; older bridges skip
+    // it, where the heartbeat watchdog below still notices the silence.
+    onClose() { failLive(generation); },
     onMessage(event) {
       if (generation !== streamGeneration) return;
       streamLastSeen = Date.now();

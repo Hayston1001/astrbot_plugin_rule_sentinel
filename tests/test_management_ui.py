@@ -111,6 +111,12 @@ class ManagementUiTests(unittest.TestCase):
         self.assertIn('content = content.slice(0, -1)', script)
 
     def test_unmodified_astrbot_bridge_detects_silent_close(self):
+        self._run_management_sse_probe()
+
+    def test_bridge_close_callback_reconnects_immediately(self):
+        self._run_management_sse_probe("closed-callback")
+
+    def _run_management_sse_probe(self, *args):
         if not shutil.which("node"):
             self.skipTest("node is unavailable")
         spec = importlib.util.find_spec("astrbot")
@@ -121,7 +127,7 @@ class ManagementUiTests(unittest.TestCase):
             self.skipTest("AstrBot bridge script is unavailable")
         root = Path(__file__).resolve().parents[1]
         result = subprocess.run([shutil.which("node"), str(root / "tests" / "management_sse_probe.mjs"),
-                                 str(root / "views" / "management" / "app.js"), str(bridge)],
+                                 str(root / "views" / "management" / "app.js"), str(bridge), *args],
                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
