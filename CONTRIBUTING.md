@@ -5,6 +5,7 @@
 ## 提交 issue
 
 - 新建 issue 时选择"问题反馈"模板, 它会要求填写 AstrBot 版本, 插件版本, 群类型, 复现步骤, 以及相关日志或截图
+- 使用问题和功能建议可以到 [GitHub Discussions](https://github.com/Hayston1001/astrbot_plugin_rule_sentinel/discussions) 讨论
 - issue 和其中的附件都是公开的, 提交前移除日志和截图里的隐私信息
 - 安全漏洞不要公开提 issue, 请通过 GitHub [Report a vulnerability](https://github.com/Hayston1001/astrbot_plugin_rule_sentinel/security/advisories/new), 修复发布后由维护者公开细节
 
