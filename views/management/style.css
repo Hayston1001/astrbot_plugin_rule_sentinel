@@ -878,6 +878,8 @@ pre {
 .overview-pending-check > strong { color: var(--signal-warning-line); }
 .overview-pending-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .overview-pending-buttons.is-confirming { animation: fade-in 160ms var(--ease-out); }
+.overview-pending-buttons > .field-help { flex: 1 0 100%; margin: 0; }
+.overview-pending-select { flex: 1 1 180px; width: auto; min-width: 140px; margin: 0; }
 .overview-pending-warning { flex: 1 0 100%; margin: 0; color: var(--signal-warning-line); font-size: 12px; }
 .overview-pending-danger { color: var(--dark-red); background: var(--dark-red-bg); border-color: var(--dark-red); }
 .overview-pending-danger:hover:not(:disabled) { color: var(--dark-red); background: var(--dark-red-bg); border-color: var(--dark-red); filter: brightness(.96); }

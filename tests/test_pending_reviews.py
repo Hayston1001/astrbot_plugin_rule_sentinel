@@ -226,6 +226,21 @@ class PendingReviewTests(unittest.TestCase):
         self.assertEqual(by_id[action]["rule_id"], "r")
         self.assertEqual(by_id[check]["closure"]["kind"], "checked")
 
+    def test_record_timeline_carries_the_review_closure(self):
+        event = self.event("a", "review")
+        row = self.queue.list_messages(platform_id="p", group_id="g")[0]
+        self.assertIsNone(row["events"][-1]["closure"])
+        self.assertIsNone(self.queue.event_detail(platform_id="p", group_id="g", message_id="a", event_id=event)["closure"])
+        self.queue.close_review_item(target="event_check", actor="reviewer", event_id=event)
+        row = self.queue.list_messages(platform_id="p", group_id="g")[0]
+        closure = row["events"][-1]["closure"]
+        self.assertEqual((closure["kind"], closure["closed_by"]), ("checked", "reviewer"))
+        self.assertTrue(closure["closed_at"])
+        detail = self.queue.event_detail(platform_id="p", group_id="g", message_id="a", event_id=event)
+        self.assertEqual((detail["closure"]["kind"], detail["closure"]["closed_by"]), ("checked", "reviewer"))
+        live = self.queue.message_at_event("p", "g", "a", event)
+        self.assertEqual(live["events"][-1]["closure"]["closed_by"], "reviewer")
+
     def test_closing_twice_is_idempotent_and_keeps_the_first_operator(self):
         action = self.intent(self.event("a"), "a")
         first = self.queue.close_review_item(target="action", actor="one", intent_id=action)

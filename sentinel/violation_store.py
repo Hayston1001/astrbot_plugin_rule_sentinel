@@ -157,6 +157,9 @@ def record_violation(
 ) -> ViolationCount | None:
     """Count an accepted violation in the caller's BEGIN IMMEDIATE transaction.
 
+    The identity source is either a model judgment whose detail proposes the
+    rule for this sender, or a reviewed judgment where a human applied the
+    rule and the created execution intents carry the identity.
     A message is counted once per counting unit: one rule, or a shared group.
     A second rule of the same group on the same message reuses the group's
     existing count, so both mutes use the same tier. An old message or a unit
@@ -182,28 +185,38 @@ def record_violation(
         if recorded[2] is not None:
             return None
         return ViolationCount(recorded[0], recorded[1])
-    source = db.execute("""SELECT q.admitted_at_us, e.detail FROM dry_run_events AS e JOIN dry_run_queue AS q
+    source = db.execute("""SELECT q.admitted_at_us, e.detail, e.status FROM dry_run_events AS e JOIN dry_run_queue AS q
         USING (platform_id, group_id, message_id)
         WHERE e.id=? AND e.platform_id=? AND e.group_id=? AND e.message_id=?
-            AND e.status='proposed' AND q.state='done'""",
+            AND e.status IN ('proposed', 'review') AND q.state='done'""",
         (source_event_id, *key)).fetchone()
     if source is None:
         raise ValueError("missing matching violation judgment")
-    admitted, detail = source
+    admitted, detail, judgment = source
     if admitted is None or admitted < starts:
         return None
     if admitted > counted:
         raise ValueError("cannot count before message admission")
-    try:
-        decoded = json.loads(detail)
-        proposals = decoded.get("proposals")
-        if proposals is None:
-            proposals = [decoded["proposal"]]
-        if not any(proposal["rule_id"] == rule_id and proposal["target_sender_id"] == sender_id
-                   for proposal in proposals):
+    if judgment == "review":
+        # A human applied the rule after review; the intents created by that
+        # decision carry the violation identity instead of a model proposal.
+        applied = db.execute("""SELECT 1 FROM execution_intents
+            WHERE source_event_id=? AND platform_id=? AND group_id=? AND message_id=?
+              AND rule_id=? AND target_sender_id=?""",
+            (source_event_id, *key, rule_id, sender_id)).fetchone()
+        if applied is None:
             raise ValueError("violation identity mismatch")
-    except (KeyError, TypeError, ValueError, RecursionError, AttributeError) as error:
-        raise ValueError("invalid violation judgment identity") from error
+    else:
+        try:
+            decoded = json.loads(detail)
+            proposals = decoded.get("proposals")
+            if proposals is None:
+                proposals = [decoded["proposal"]]
+            if not any(proposal["rule_id"] == rule_id and proposal["target_sender_id"] == sender_id
+                       for proposal in proposals):
+                raise ValueError("violation identity mismatch")
+        except (KeyError, TypeError, ValueError, RecursionError, AttributeError) as error:
+            raise ValueError("invalid violation judgment identity") from error
 
     rules = shared_rules if rule_id in shared_rules else (rule_id,)
     placeholders = ", ".join("?" for _ in rules)

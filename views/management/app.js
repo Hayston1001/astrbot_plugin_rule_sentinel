@@ -498,7 +498,13 @@ function actionModeLabel(mode, globalMode = currentSettings?.default_action_mode
   if (mode === "inherit") return `全局(${globalMode === "auto" ? "自动" : globalMode === "confirm" ? "人工确认" : "不可用"})`;
   return mode === "auto" ? "自动" : mode === "confirm" ? "人工确认" : "执行方式未知";
 }
-const modeReasonText = {rule: "规则设置为人工确认", peer_tie: "同级规则命中, 统一人工确认"};
+const modeReasonText = {rule: "规则设置为人工确认", peer_tie: "同级规则命中, 统一人工确认",
+  review: "人工复核后按规则处理"};
+const inflightExecution = new Set();
+function recordRuleKey(row, ruleId) {
+  const scope = recordScope(row);
+  return `r:${JSON.stringify([scope.platform_id, scope.group_id, row.message_id, ruleId])}`;
+}
 function ruleConfirmSummary(result) {
   const items = Array.isArray(result?.actions) ? result.actions : null;
   if (!items || typeof result.stopped !== "boolean" || !Number.isSafeInteger(result.remaining)) return null;
@@ -512,23 +518,35 @@ function ruleConfirmSummary(result) {
 }
 function recordRuleControls(row, ruleId, count, messageId) {
   const scope = recordScope(row);
+  const scopeKey = recordRuleKey(row, ruleId);
+  const running = inflightExecution.has(scopeKey);
   const holder = recordElement("div", "record-rule-controls");
   const run = recordElement("button", "secondary record-detail-action", `确认本规则全部 (${count} 项)`);
   run.type = "button";
+  run.disabled = running;
+  if (running) run.title = "本规则的动作正在执行";
   run.setAttribute("aria-label", `确认规则 ${ruleId} 的全部 ${count} 项待确认动作`);
   run.addEventListener("click", async () => {
     run.disabled = true;
+    inflightExecution.add(scopeKey);
     try {
       const result = await bridge.apiPost("execute-rule", {...scope, message_id: messageId, rule_id: ruleId});
       const summary = ruleConfirmSummary(result);
       if (!summary) throw new Error("invalid result");
       showFeedback(...summary);
+      inflightExecution.delete(scopeKey);
       refreshVisibleRecords();
       window.SentinelOverview?.onEvent();
-    } catch (error) { run.disabled = false; feedbackError(error, "规则确认失败"); }
+    } catch (error) {
+      inflightExecution.delete(scopeKey);
+      run.disabled = false;
+      feedbackError(error, "规则确认失败");
+    }
   });
   const giveUp = recordElement("button", "secondary record-detail-action", "放弃本规则剩余");
   giveUp.type = "button";
+  giveUp.disabled = running;
+  if (running) giveUp.title = "本规则的动作正在执行";
   giveUp.setAttribute("aria-label", `放弃规则 ${ruleId} 的剩余 ${count} 项待确认动作`);
   giveUp.addEventListener("click", () => {
     const warning = recordElement("p", "record-action-note record-rule-warning",
@@ -962,6 +980,7 @@ function violationOwner(count, scope) {
 function closureTime(value) {
   return localTimeFor(typeof value === "number" && value > 1e14 ? value / 1000 : value);
 }
+const closureKindText = {checked: "已标记核查", dismissed: "已放弃执行", applied: "已按规则处理"};
 function recordElement(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -1273,30 +1292,41 @@ function renderRecords(rows, append = false, update = false) {
       }
       if (action.mode === "confirm" && state === "pending_confirm") {
          const cumulative = action.execution.reason_code === "cumulative_mute_on_confirmation";
+         const running = inflightExecution.has(`a:${action.execution.id}`) || inflightExecution.has(recordRuleKey(row, action.rule_id));
          const progress = recordElement("ol", "action-progress");
-         for (const [label, stage] of [["判定完成", "done"], ["待确认", "current"], [cumulative ? "确认时计入并计算禁言时长" : "执行结果尚未产生", "future"]]) {
+         for (const [label, stage] of [["判定完成", "done"], [running ? "执行中" : "待确认", "current"], [cumulative ? "确认时计入并计算禁言时长" : "执行结果尚未产生", "future"]]) {
           const step = recordElement("li", "", label);
           step.setAttribute("data-state", stage);
           progress.appendChild(step);
         }
         item.appendChild(progress);
-         const button = recordElement("button", "secondary", cumulative ? "确认并尝试禁言" : `执行${Object.hasOwn(actionNames, action.kind) ? actionNames[action.kind] : action.kind}`);
-        button.type = "button";
-        button.addEventListener("click", async () => {
-          button.disabled = true;
-           try {
-             const result = await bridge.apiPost("execute-action", {intent_id: action.execution.id});
-             const feedback = {succeeded: ["动作已执行.", "success"], failed: ["动作执行失败, 请查看记录.", "error"],
-              blocked: ["动作无法执行, 请查看记录.", "error"], permission_denied: ["权限不足, 动作未执行.", "error"],
-              unknown: ["执行结果不明, 请核查后再操作.", "warning"], review: ["动作需复核, 请查看记录.", "warning"],
-              not_claimed: ["动作未执行, 请查看记录.", "warning"]};
-            const [message, tone] = feedback[result?.status] || ["执行状态未知, 请查看记录.", "warning"];
-             showFeedback(message, tone);
-             refreshVisibleRecords();
-             window.SentinelOverview?.onEvent();
-          } catch (error) { button.disabled = false; feedbackError(error); }
-        });
-        item.appendChild(button);
+        if (running) {
+          item.appendChild(recordElement("p", "record-action-note", "动作正在执行, 请稍候."));
+        } else {
+          const button = recordElement("button", "secondary", cumulative ? "确认并尝试禁言" : `执行${Object.hasOwn(actionNames, action.kind) ? actionNames[action.kind] : action.kind}`);
+          button.type = "button";
+          button.addEventListener("click", async () => {
+            button.disabled = true;
+            inflightExecution.add(`a:${action.execution.id}`);
+            try {
+              const result = await bridge.apiPost("execute-action", {intent_id: action.execution.id});
+              const feedback = {succeeded: ["动作已执行.", "success"], failed: ["动作执行失败, 请查看记录.", "error"],
+                blocked: ["动作无法执行, 请查看记录.", "error"], permission_denied: ["权限不足, 动作未执行.", "error"],
+                unknown: ["执行结果不明, 请核查后再操作.", "warning"], review: ["动作需复核, 请查看记录.", "warning"],
+                not_claimed: ["动作未执行, 请查看记录.", "warning"]};
+              const [message, tone] = feedback[result?.status] || ["执行状态未知, 请查看记录.", "warning"];
+              showFeedback(message, tone);
+              inflightExecution.delete(`a:${action.execution.id}`);
+              refreshVisibleRecords();
+              window.SentinelOverview?.onEvent();
+            } catch (error) {
+              inflightExecution.delete(`a:${action.execution.id}`);
+              button.disabled = false;
+              feedbackError(error);
+            }
+          });
+          item.appendChild(button);
+        }
       }
       actionList.appendChild(item);
     }
@@ -1378,6 +1408,13 @@ function renderRecords(rows, append = false, update = false) {
         item.appendChild(details);
       }
       eventList.appendChild(item);
+      const closure = event.closure;
+      if (closure && typeof closure === "object") {
+        const kindText = Object.hasOwn(closureKindText, closure.kind) ? closureKindText[closure.kind] : "已完成处理";
+        const ruleText = closure.rule_id ? ` / 规则: ${closure.rule_id}` : "";
+        eventList.appendChild(recordElement("li", "record-timeline-review",
+          `${localTimeFor(closure.closed_at)}  人工复核: ${kindText}${ruleText}${closure.closed_by ? ` / 操作人: ${closure.closed_by}` : ""}`));
+      }
     }
     timeline.appendChild(events.length ? eventList : recordElement("p", "record-detail-muted", "暂无过程记录."));
     process.appendChild(timeline);

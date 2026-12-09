@@ -53,13 +53,26 @@ if (scenario === "overview") {
   settings.monitoring_groups = ["p/g", "p2/g"];
   settings.quick_start_completed = true;
 }
+if (scenario === "review-apply") {
+  groups.push({...testGroup, rule_count: 2});
+  rules.push({platform_id: "p", group_id: "g", rule_id: "no-ads", version: 1, enabled: true, text: "禁止广告", priority: 0,
+    execution_mode: "inherit", actions: [{type: "recall"},
+      {type: "mute", duration_mode: "strict", severity_seconds: {low: 60, high: 600}}]});
+  rules.push({platform_id: "p", group_id: "g", rule_id: "sensitive", version: 1, enabled: true, text: "敏感话题", priority: 0,
+    execution_mode: "inherit", actions: [{type: "reply", template: "later"}]});
+  settings.llm_provider_id = "model-a";
+  settings.monitoring_groups = ["p/g"];
+  settings.quick_start_completed = true;
+}
 if (scenario === "stale-group") { settings.monitoring_mode = "blocklist"; settings.llm_provider_id = "model-a"; }
 if (scenario === "scope") groups.push({platform_id: "p", group_id: "other", alias: "另一个群", rule_count: 0});
 if (scenario === "state-error") settings.quick_start_completed = null;
 if (scenario === "model-missing") settings.llm_provider_id = "";
 window.quickStartMock = {settings, groups, rules, requests: [], uiStateReturned: false, uiStateWrites: [],
   failLayoutRead: scenario === "layout-read-error", failLayoutSave: false, failPending: false, confirmationPosts: [], closePosts: [],
-  ruleConfirmationPosts: [], ruleConfirmResult: null, failRuleConfirmation: false};
+  ruleConfirmationPosts: [], ruleConfirmResult: null, failRuleConfirmation: false,
+  reviewApplyPosts: [], reviewApplyResult: null, failReviewApply: false,
+  retryActionPosts: [], retryActionResult: null, failRetryAction: false};
 const layoutKey = `fixture-layout-${scenario}`;
 const mockAction = (id, action = "mute", ruleId = "no-ads") => ({id, action, mode: "confirm", mode_reason: "rule", status: "pending_confirm",
   rule_id: ruleId, rule_version: 2, duration_seconds: action === "mute" ? 600 : null, expires_at: "2099-01-01T00:00:00Z",
@@ -76,6 +89,12 @@ window.quickStartMock.pending = scenario === "overview" ? Array.from({length: 23
 })) : [];
 if (scenario === "overview") window.quickStartMock.pending.push({platform_id: "p2", group_id: "g", message_id: "same",
   cursor: 100, content: "另一个群的消息", content_truncated: false, execution_allowed: true, actions: [mockAction(99)], checks: []});
+if (scenario === "review-apply") window.quickStartMock.pending.push({platform_id: "p", group_id: "g", message_id: "m1",
+  cursor: 10, content: "广告内容", content_truncated: false, execution_allowed: true, actions: [],
+  checks: [{kind: "event", event_id: 601, status: "review", review_reason: "uncertain_assessment",
+    created_at: "2025-01-01T00:00:00Z"},
+    {kind: "intent", intent_id: 602, action: "mute", status: "unknown", rule_id: "no-ads", reason_code: null,
+      updated_at: "2025-01-01T00:00:00Z", event_id: null}]});
 window.quickStartMock.holdNextRuleRead = () => {
   let release;
   const promise = new Promise((resolve) => { release = resolve; });
@@ -296,6 +315,27 @@ window.AstrBotPluginView = {
       rules.push({...body.fields, version: 1});
       groups[0].rule_count = rules.length;
       return {version: 1};
+    }
+    if (endpoint === "review-apply") {
+      window.quickStartMock.reviewApplyPosts.push(structuredClone(body));
+      if (window.quickStartMock.failReviewApply) throw new Error("unavailable");
+      for (const item of window.quickStartMock.pending) {
+        item.checks = item.checks.filter((check) => !(check.kind === "event" && check.event_id === body.event_id));
+      }
+      window.quickStartMock.pending = window.quickStartMock.pending.filter((item) => item.actions.length || item.checks.length);
+      return structuredClone(window.quickStartMock.reviewApplyResult
+        || {status: "applied", rule_id: body.rule_id, rule_version: 1, intent_ids: [1],
+          result: {actions: [{intent_id: 1, status: "succeeded"}], stopped: false, remaining: 0}});
+    }
+    if (endpoint === "retry-action") {
+      window.quickStartMock.retryActionPosts.push(structuredClone(body));
+      if (window.quickStartMock.failRetryAction) throw new Error("unavailable");
+      for (const item of window.quickStartMock.pending) {
+        item.checks = item.checks.filter((check) => !(check.kind === "intent" && check.intent_id === body.intent_id));
+      }
+      window.quickStartMock.pending = window.quickStartMock.pending.filter((item) => item.actions.length || item.checks.length);
+      return structuredClone(window.quickStartMock.retryActionResult
+        || {status: "succeeded", current_status: "succeeded", reason_code: null});
     }
     return body;
   },

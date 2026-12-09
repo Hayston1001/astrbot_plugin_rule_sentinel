@@ -142,8 +142,8 @@ class DryRunQueue:
                     id INTEGER PRIMARY KEY,
                     target TEXT NOT NULL CHECK(target IN ('intent', 'event')),
                     ref_id INTEGER NOT NULL,
-                    kind TEXT NOT NULL CHECK(kind IN ('dismissed', 'checked')),
-                    closed_by TEXT NOT NULL, closed_at TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('dismissed', 'checked', 'applied')),
+                    closed_by TEXT NOT NULL, closed_at TEXT NOT NULL, rule_id TEXT,
                     UNIQUE(target, ref_id)
                 );
                 CREATE TABLE IF NOT EXISTS dashboard_overview_layout (
@@ -232,6 +232,23 @@ class DryRunQueue:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(execution_intents)")}
             if "mode_reason" not in columns:
                 db.execute("ALTER TABLE execution_intents ADD COLUMN mode_reason TEXT")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(review_closures)")}
+            if "rule_id" not in columns:
+                # Rebuild to widen the kind check for human rule applications
+                # and to name the applied rule on the closure.
+                db.execute("""CREATE TABLE review_closures_applied (
+                    id INTEGER PRIMARY KEY,
+                    target TEXT NOT NULL CHECK(target IN ('intent', 'event')),
+                    ref_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('dismissed', 'checked', 'applied')),
+                    closed_by TEXT NOT NULL, closed_at TEXT NOT NULL, rule_id TEXT,
+                    UNIQUE(target, ref_id)
+                )""")
+                db.execute("""INSERT INTO review_closures_applied
+                    (id, target, ref_id, kind, closed_by, closed_at, rule_id)
+                    SELECT id, target, ref_id, kind, closed_by, closed_at, NULL FROM review_closures""")
+                db.execute("DROP TABLE review_closures")
+                db.execute("ALTER TABLE review_closures_applied RENAME TO review_closures")
             db.execute("CREATE INDEX IF NOT EXISTS execution_intents_pending_group "
                        "ON execution_intents(status, action, platform_id, group_id, id)")
             db.execute("CREATE INDEX IF NOT EXISTS execution_intents_chat_scope "
@@ -544,7 +561,8 @@ class DryRunQueue:
             raise ValueError("invalid execution intent") from error
 
     @staticmethod
-    def _record_action_intent(db, item, snapshot, event_id, proposal, rule, action_index, peer_tie):
+    def _record_action_intent(db, item, snapshot, event_id, proposal, rule, action_index, peer_tie,
+                              manual=False):
         from .mute_validation import revalidate_mute
         from .recall_validation import revalidate_recall
         from .group_settings import execution_allowed, resolve_group_settings
@@ -561,7 +579,12 @@ class DryRunQueue:
         settings = json.loads(stored_settings["payload"]) if stored_settings else {}
         execution_enabled = execution_allowed(settings, item.platform_id, item.group_id)
         default_action_mode = settings.get("default_action_mode")
-        actual_mode, mode_reason = resolve_final_mode(rule.execution_mode, default_action_mode, peer_tie=peer_tie)
+        if manual:
+            # A human decision is its own confirmation; it is always the
+            # stricter manual mode and never reviewed twice for a tie.
+            actual_mode, mode_reason = "confirm", "review"
+        else:
+            actual_mode, mode_reason = resolve_final_mode(rule.execution_mode, default_action_mode, peer_tie=peer_tie)
         limit = settings.get("max_duration_seconds", 2592000)
         now = datetime.now(timezone.utc)
         duration = proposal.get("duration_seconds")
@@ -677,7 +700,7 @@ class DryRunQueue:
             (row["id"],)).fetchall()]
         notice = db.execute("""SELECT status, attempts, sent_quoted, sent_passive, send_method, downgraded, downgrade_reason, platform_code, reason_code, trace_id, updated_at
             FROM protected_target_notices WHERE intent_id=?""", (row["id"],)).fetchone()
-        closure = db.execute("""SELECT kind, closed_by, closed_at FROM review_closures
+        closure = db.execute("""SELECT kind, closed_by, closed_at, rule_id FROM review_closures
             WHERE target='intent' AND ref_id=?""", (row["id"],)).fetchone()
         result["closure"] = dict(closure) if closure else None
         result["notice"] = dict(notice) if notice else None
@@ -686,6 +709,19 @@ class DryRunQueue:
                 platform_code, reason_code, trace_id, created_at, updated_at FROM protected_target_notice_attempts
                 WHERE intent_id=? ORDER BY attempt""", (row["id"],)).fetchall()]
         return result
+
+    @staticmethod
+    def _event_closures(db, event_ids):
+        """Map event id to the recorded human review closure, if any."""
+        ids = [event_id for event_id in event_ids if type(event_id) is int]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        rows = db.execute(f"""SELECT ref_id, kind, closed_by, closed_at, rule_id FROM review_closures
+            WHERE target='event' AND ref_id IN ({placeholders})""", ids).fetchall()
+        return {row["ref_id"]: {"kind": row["kind"], "closed_by": row["closed_by"], "closed_at": row["closed_at"],
+                                "rule_id": row["rule_id"]}
+                for row in rows}
 
     @staticmethod
     def _executions_for_event(db, event_id):
@@ -733,8 +769,10 @@ class DryRunQueue:
             if not rows or rows[-1]["id"] != event_id:
                 return None
             latest = dict(rows[-1])
+            closures = self._event_closures(db, [row["id"] for row in rows])
             latest.update(platform_id=platform_id, group_id=group_id, message_id=message_id, first_created_at=rows[0]["created_at"],
-                          events=[{key: row[key] for key in ("id", "status", "created_at")} for row in rows])
+                          events=[{**{key: row[key] for key in ("id", "status", "created_at")},
+                                   "closure": closures.get(row["id"])} for row in rows])
             latest["executions"] = self._executions_for_event(db, event_id)
             latest["execution"] = latest["executions"][0] if latest["executions"] else None
             latest["execution_summary"] = self._execution_summary(latest["executions"])
@@ -1142,6 +1180,147 @@ class DryRunQueue:
         finally:
             db.close()
 
+    def intent_identity(self, intent_id):
+        """Read one intent's scope and state for an authorized retry request."""
+        if type(intent_id) is not int or intent_id <= 0:
+            raise ValueError("invalid intent")
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT platform_id, group_id, message_id, rule_id, action, status, mode, attempts
+                FROM execution_intents WHERE id=?""", (intent_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    @staticmethod
+    def _review_sender(db, platform_id, group_id, message_id):
+        """Find the trigger sender of a reviewed message from its judgment audit.
+
+        The message payload is cleared after judging, so the sender comes from
+        the start snapshot of an attempt or, failing that, from exactly one
+        known execution intent of the same message.
+        """
+        rows = db.execute("""SELECT detail FROM dry_run_events
+            WHERE platform_id=? AND group_id=? AND message_id=? AND status='started'
+            ORDER BY id DESC""", (platform_id, group_id, message_id)).fetchall()
+        for row in rows:
+            try:
+                decoded = json.loads(row["detail"])
+            except (TypeError, ValueError, RecursionError):
+                continue
+            sender = decoded.get("sender_id") if isinstance(decoded, dict) else None
+            if isinstance(sender, str) and sender.strip():
+                return sender
+        senders = {row["target_sender_id"] for row in db.execute(
+            """SELECT DISTINCT target_sender_id FROM execution_intents
+               WHERE platform_id=? AND group_id=? AND message_id=?""",
+            (platform_id, group_id, message_id))}
+        if len(senders) == 1:
+            return senders.pop()
+        raise ValueError("invalid message snapshot")
+
+    @staticmethod
+    def _review_action_plans(rule, sender, *, severity, duration_seconds):
+        """Expand the current rule into validated per-action proposals.
+
+        The human supplies the severity (strict mute) or duration (autonomous
+        mute); a cumulative mute counts at confirmation instead.
+        """
+        from .action_config import validate_actions
+
+        try:
+            actions = validate_actions(rule.actions)
+        except (TypeError, ValueError) as error:
+            raise ValueError("invalid rule actions") from error
+        if not actions:
+            raise ValueError("rule has no actions")
+        strict = any(entry["type"] == "mute" and entry.get("duration_mode") == "strict" for entry in actions)
+        autonomous = any(entry["type"] == "mute" and entry.get("duration_mode") == "autonomous" for entry in actions)
+        if (severity is not None) != strict:
+            raise ValueError("invalid severity")
+        if (duration_seconds is not None) != autonomous:
+            raise ValueError("invalid duration")
+        plans = []
+        for entry in actions:
+            proposal = {"rule_id": rule.rule_id, "rule_version": rule.version,
+                        "target_sender_id": sender, "action": entry["type"], "duration_seconds": None}
+            if entry["type"] == "mute":
+                if entry["duration_mode"] == "strict":
+                    mapping = entry["severity_seconds"]
+                    if severity not in mapping:
+                        raise ValueError("invalid severity")
+                    proposal["duration_seconds"] = mapping[severity]
+                elif entry["duration_mode"] == "autonomous":
+                    proposal["duration_seconds"] = duration_seconds
+                elif entry["duration_mode"] != "cumulative":
+                    raise ValueError("invalid duration mode")
+            plans.append(proposal)
+        return plans
+
+    def apply_review_rule(self, *, platform_id, group_id, message_id, event_id, rule_id, actor,
+                          severity=None, duration_seconds=None):
+        """Create the current rule's action intents for a reviewed message.
+
+        The judgment event keeps its original audit; the closure of the review
+        item names the applied rule. Intents wait in confirm mode and the
+        caller executes them in action order, so leftovers stay confirmable.
+        Real execution must be allowed before calling.
+        """
+        platform_id, group_id, message_id, rule_id = self._review_message(platform_id, group_id, message_id, rule_id)
+        if type(event_id) is not int or event_id <= 0 or not isinstance(actor, str) or not actor.strip():
+            raise ValueError("invalid review item")
+        if severity is not None and (not isinstance(severity, str) or not severity.strip() or len(severity) > 100):
+            raise ValueError("invalid severity")
+        if duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds <= 0):
+            raise ValueError("invalid duration")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT id, status, attempt_id FROM dry_run_events
+                WHERE platform_id=? AND group_id=? AND message_id=? AND id=?""",
+                (platform_id, group_id, message_id, event_id)).fetchone()
+            newest = db.execute("""SELECT MAX(id) FROM dry_run_events
+                WHERE platform_id=? AND group_id=? AND message_id=?""",
+                (platform_id, group_id, message_id)).fetchone()[0]
+            if (row is None or row["status"] != "review" or newest != event_id
+                    or db.execute("SELECT 1 FROM review_closures WHERE target='event' AND ref_id=?",
+                                  (event_id,)).fetchone()
+                    or db.execute("SELECT 1 FROM execution_intents WHERE source_event_id=?",
+                                  (event_id,)).fetchone()):
+                raise ValueError("review item is no longer open")
+            from .group_settings import execution_allowed
+            has_settings = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dashboard_settings'").fetchone()
+            stored_settings = db.execute("SELECT payload FROM dashboard_settings WHERE id=1").fetchone() if has_settings else None
+            settings = json.loads(stored_settings["payload"]) if stored_settings else {}
+            if not execution_allowed(settings, platform_id, group_id):
+                raise ValueError("execution not allowed")
+            sender = self._review_sender(db, platform_id, group_id, message_id)
+            from .rule_store import RuleStore
+            rule_row = db.execute("""SELECT * FROM rule_versions WHERE platform_id=? AND group_id=? AND rule_id=?
+                ORDER BY version DESC LIMIT 1""", (platform_id, group_id, rule_id)).fetchone()
+            rule = RuleStore._decode(rule_row) if rule_row else None
+            if rule is None or not rule.enabled:
+                raise ValueError("invalid action rule")
+            plans = self._review_action_plans(rule, sender, severity=severity, duration_seconds=duration_seconds)
+            item = WorkItem(platform_id, group_id, message_id, {}, row["attempt_id"] or "manual")
+            snapshot = {"sender_id": sender}
+            for index, proposal in enumerate(plans):
+                DryRunQueue._record_action_intent(db, item, snapshot, event_id, proposal, rule, index,
+                                                  False, manual=True)
+            now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            db.execute("""INSERT INTO review_closures (target, ref_id, kind, closed_by, closed_at, rule_id)
+                VALUES ('event', ?, 'applied', ?, ?, ?)""", (event_id, actor, now, rule_id))
+            intents = [row["id"] for row in db.execute(
+                "SELECT id FROM execution_intents WHERE source_event_id=? ORDER BY action_index", (event_id,))]
+            db.commit()
+            self._publish((platform_id, group_id, message_id), event_id)
+            return {"closed": True, "rule_id": rule_id, "rule_version": rule.version, "intent_ids": intents}
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def purge_message_contents(self):
         from .message_retention import purge_expired_contents, stored_retention_days
         db = self._connect()
@@ -1206,7 +1385,11 @@ class DryRunQueue:
             row = db.execute("""SELECT id, status, detail, attempt_id, created_at
                 FROM dry_run_events WHERE platform_id=? AND group_id=? AND message_id=? AND id=?""",
                 (platform_id, group_id, message_id, event_id)).fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            result = dict(row)
+            result["closure"] = self._event_closures(db, [event_id]).get(event_id)
+            return result
         finally:
             db.close()
 
@@ -1246,10 +1429,12 @@ class DryRunQueue:
                 timeline = db.execute(
                     "SELECT platform_id, group_id, message_id, id, status, created_at FROM dry_run_events "
                     f"WHERE (platform_id, group_id, message_id) IN ({placeholders}) ORDER BY id",
-                    tuple(value for row in result for value in (row["platform_id"], row["group_id"], row["message_id"])))
+                    tuple(value for row in result for value in (row["platform_id"], row["group_id"], row["message_id"]))).fetchall()
+                closures = self._event_closures(db, [event["id"] for event in timeline])
                 for event in timeline:
                     by_message[(event["platform_id"], event["group_id"], event["message_id"])]["events"].append(
-                        {"id": event["id"], "status": event["status"], "created_at": event["created_at"]})
+                        {"id": event["id"], "status": event["status"], "created_at": event["created_at"],
+                         "closure": closures.get(event["id"])})
             return result
         finally:
             db.close()

@@ -84,10 +84,10 @@ class MainManagementTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.initialize()
 
     async def test_routes_and_confirmed_rule(self):
-        self.assertEqual(len(self.context.routes), 40)
+        self.assertEqual(len(self.context.routes), 42)
         names = {route[3] for route in self.context.routes}
-        self.assertTrue({"pending-reviews", "review-close", "execute-action", "execute-mute",
-                         "execute-rule", "confirm-pending-mute"} <= names)
+        self.assertTrue({"pending-reviews", "review-close", "review-apply", "retry-action",
+                         "execute-action", "execute-mute", "execute-rule", "confirm-pending-mute"} <= names)
         self.assertEqual([route[2] for route in self.context.routes if route[3] == "execute-rule"], [["POST"]])
         self.assertNotIn("pending-confirmations", names)
         self.assertEqual((await self.plugin.list_platforms())["data"], [{"id": "qq1", "type": "qq_official"}])
@@ -1269,6 +1269,97 @@ class MainManagementTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.plugin.host = None
 
+    async def test_review_apply_executes_the_current_rule_and_closes_the_review(self):
+        fields = dict(platform_id="p", group_id="g", rule_id="r", expected_version=0,
+                      text="rule", enabled=True, allowed_actions=["mute"], duration_mode="strict",
+                      severity_seconds={"low": 30})
+        self.raw_body = json.dumps(fields).encode()
+        preview = (await self.plugin.preview_rule())["data"]
+        self.raw_body = json.dumps(preview).encode()
+        await self.plugin.confirm_rule()
+        with closing(sqlite3.connect(self.plugin._queue.path)) as db:
+            db.execute("""INSERT INTO dry_run_events (platform_id, group_id, message_id, status, detail)
+                VALUES ('p', 'g', 'a', 'started', ?)""", (json.dumps({"sender_id": "sender"}),))
+            event = db.execute("""INSERT INTO dry_run_events (platform_id, group_id, message_id, status, detail)
+                VALUES ('p', 'g', 'a', 'review', ?)""",
+                (json.dumps({"review_reason": "uncertain_assessment"}),)).lastrowid
+            db.commit()
+        host = types.SimpleNamespace(mute_executor=object(), confirm_rule_actions=AsyncMock(
+            return_value={"actions": [{"intent_id": 5, "status": "succeeded"}], "stopped": False, "remaining": 0}))
+        self.plugin.host = host
+        self.plugin.config["action_execution_enabled"] = True
+        try:
+            self.raw_body = json.dumps({"platform_id": "p", "group_id": "g", "message_id": "a",
+                                        "event_id": event, "rule_id": "r", "severity": "low"}).encode()
+            result = (await self.plugin.review_apply())["data"]
+            self.assertEqual((result["status"], result["rule_id"], result["rule_version"]), ("applied", "r", 1))
+            self.assertEqual(result["result"]["actions"], [{"intent_id": 5, "status": "succeeded"}])
+            host.confirm_rule_actions.assert_awaited_once_with(platform_id="p", group_id="g",
+                                                               message_id="a", rule_id="r")
+            with closing(sqlite3.connect(self.plugin._queue.path)) as db:
+                intent = db.execute("""SELECT action, target_sender_id, duration_seconds, mode, status, mode_reason
+                    FROM execution_intents""").fetchone()
+                closure = db.execute("SELECT kind, closed_by, rule_id FROM review_closures WHERE target='event'").fetchone()
+            self.assertEqual(tuple(intent), ("mute", "sender", 30, "confirm", "pending_confirm", "review"))
+            self.assertEqual(tuple(closure), ("applied", "admin", "r"))
+        finally:
+            self.plugin.host = None
+
+    async def test_review_apply_and_retry_reject_bad_requests_and_unknown_items(self):
+        host = types.SimpleNamespace(mute_executor=object(),
+                                     confirm_rule_actions=AsyncMock(return_value={"actions": [], "stopped": False, "remaining": 0}),
+                                     retry_action=AsyncMock(return_value="succeeded"))
+        self.plugin.host = host
+        try:
+            self.plugin.config["action_execution_enabled"] = False
+            self.raw_body = json.dumps({"platform_id": "p", "group_id": "g", "message_id": "a",
+                                        "event_id": 1, "rule_id": "r"}).encode()
+            self.assertEqual((await self.plugin.review_apply())["status_code"], 503)
+            self.raw_body = b'{"intent_id": 1}'
+            self.assertEqual((await self.plugin.retry_action())["status_code"], 503)
+            await self.enable_execution()
+            self.raw_body = b"{"
+            self.assertEqual((await self.plugin.review_apply())["status_code"], 400)
+            for body in ({}, {"platform_id": "p", "group_id": "g", "message_id": "a"},
+                         {"platform_id": "p", "group_id": "g", "message_id": "a", "event_id": 1, "rule_id": "r", "extra": 1},
+                         {"platform_id": "p", "group_id": "g", "message_id": "a", "event_id": 1, "rule_id": "r", "severity": 5}):
+                with self.subTest(body=body):
+                    self.raw_body = json.dumps(body).encode()
+                    self.assertEqual((await self.plugin.review_apply())["status_code"], 400)
+            for body in ({}, {"intent_id": "x"}, {"intent_id": 9999}, {"intent_id": 1, "more": 2}):
+                with self.subTest(body=body):
+                    self.raw_body = json.dumps(body).encode()
+                    self.assertEqual((await self.plugin.retry_action())["status_code"], 400)
+            host.confirm_rule_actions.assert_not_awaited()
+            host.retry_action.assert_not_awaited()
+            for actor in ("api_key:synthetic", "", None):
+                self.request.username = actor
+                self.raw_body = b'{"platform_id":"p","group_id":"g","message_id":"a","event_id":1,"rule_id":"r"}'
+                self.assertEqual((await self.plugin.review_apply())["status_code"], 403)
+                self.raw_body = b'{"intent_id": 1}'
+                self.assertEqual((await self.plugin.retry_action())["status_code"], 403)
+            self.request.username = "admin"
+        finally:
+            self.plugin.host = None
+
+    async def test_retry_action_reexecutes_an_unresolved_intent(self):
+        host = types.SimpleNamespace(mute_executor=object(), retry_action=AsyncMock(return_value="succeeded"))
+        self.plugin.host = host
+        self.plugin.config["action_execution_enabled"] = True
+        try:
+            _, action = self.seed_review("a", status="unknown")
+            self.raw_body = json.dumps({"intent_id": action}).encode()
+            self.assertEqual((await self.plugin.retry_action())["data"],
+                             {"status": "succeeded", "current_status": None, "reason_code": None})
+            host.retry_action.assert_awaited_once_with(action)
+            host.retry_action.return_value = "not_claimed"
+            result = (await self.plugin.retry_action())["data"]
+            self.assertEqual(result, {"status": "not_claimed", "current_status": "unknown", "reason_code": None})
+            host.retry_action.side_effect = RuntimeError("boom")
+            self.assertEqual((await self.plugin.retry_action())["status_code"], 500)
+        finally:
+            self.plugin.host = None
+
     def rule_scope(self, **changes):
         return {"platform_id": "p", "group_id": "g", "message_id": "a", "rule_id": "r", **changes}
 
@@ -1532,7 +1623,7 @@ class MainManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first[1]["created_at"], "2026-01-01T00:00:03Z")
         self.assertEqual(first[1]["detail"], '{"reason":"x"}')
         self.assertEqual([event["status"] for event in first[1]["events"]], ["started", "proposed"])
-        self.assertTrue(all(set(event) == {"id", "status", "created_at"} for event in first[1]["events"]))
+        self.assertTrue(all(set(event) == {"id", "status", "created_at", "closure"} for event in first[1]["events"]))
         self.assertEqual([event["status"] for event in first[0]["events"]], ["started", "failed", "started", "no_action"])
         with closing(sqlite3.connect(path)) as db:
             db.execute("INSERT INTO dry_run_events(platform_id,group_id,message_id,status,detail) VALUES ('p','g','new','started','start')")

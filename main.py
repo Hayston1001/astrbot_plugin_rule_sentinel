@@ -122,6 +122,8 @@ class RuleSentinel(Star):
             ("revoke-violation-count", self.revoke_violation_count, ["POST"]),
             ("pending-reviews", self.pending_reviews, ["GET"]),
             ("review-close", self.close_review_item, ["POST"]),
+            ("review-apply", self.review_apply, ["POST"]),
+            ("retry-action", self.retry_action, ["POST"]),
             ("message-content", self.message_content, ["GET"]),
             ("event-detail", self.event_detail, ["GET"]),
             ("execute-mute", self.execute_mute, ["POST"]),
@@ -523,6 +525,62 @@ class RuleSentinel(Star):
         if data is None:
             return error_response("Invalid request", status_code=400)
         return await self._run(self.management.close_review_item, request.username, data)
+
+    async def review_apply(self):
+        """Apply one rule's current actions to a reviewed message, then execute them in order."""
+        if self.management is None:
+            return error_response("Service not initialized", status_code=503)
+        if not self.management.actor_allowed(request.username):
+            return error_response("Not authorized", status_code=403)
+        data = await self._payload()
+        if data is None:
+            return error_response("Invalid request", status_code=400)
+        host = self.host
+        if self.config.get("action_execution_enabled") is not True or host is None or host.mute_executor is None:
+            return error_response("Execution disabled or unavailable", status_code=503)
+        try:
+            applied = await asyncio.to_thread(self.management.review_apply, request.username, data)
+        except PermissionError:
+            return error_response("Not authorized", status_code=403)
+        except (ValueError, TypeError, KeyError):
+            return error_response("Invalid review request", status_code=400)
+        try:
+            result = await host.confirm_rule_actions(platform_id=applied["platform_id"], group_id=applied["group_id"],
+                                                     message_id=applied["message_id"], rule_id=applied["rule_id"])
+        except Exception:
+            logger.error("Rule Sentinel review application failed")
+            return error_response("Execution unavailable", status_code=500)
+        return json_response({"status": "applied", "rule_id": applied["rule_id"],
+                              "rule_version": applied["rule_version"], "intent_ids": applied["intent_ids"],
+                              "result": result})
+
+    async def retry_action(self):
+        """Re-execute one unresolved action after a human checked the real state."""
+        if self.management is None:
+            return error_response("Service not initialized", status_code=503)
+        if not self.management.actor_allowed(request.username):
+            return error_response("Not authorized", status_code=403)
+        data = await self._payload()
+        if not isinstance(data, dict) or set(data) != {"intent_id"} or type(data["intent_id"]) is not int or data["intent_id"] <= 0:
+            return error_response("Invalid execution request", status_code=400)
+        host = self.host
+        if self.config.get("action_execution_enabled") is not True or host is None or host.mute_executor is None:
+            return error_response("Execution disabled or unavailable", status_code=503)
+        try:
+            await asyncio.to_thread(self.management.retry_action, request.username, data)
+        except PermissionError:
+            return error_response("Not authorized", status_code=403)
+        except (ValueError, TypeError, KeyError):
+            return error_response("Invalid execution request", status_code=400)
+        try:
+            result = await host.retry_action(data["intent_id"])
+            state = await asyncio.to_thread(self.management.confirmation_state, request.username, data["intent_id"]) \
+                if result == "not_claimed" else None
+            return json_response({"status": result, "current_status": state["status"] if state else None,
+                                  "reason_code": state["reason_code"] if state else None})
+        except Exception:
+            logger.error("Rule Sentinel action retry failed")
+            return error_response("Execution unavailable", status_code=500)
 
     async def stream_events(self):
         if self.management is None or self._event_hub is None or self._closing:

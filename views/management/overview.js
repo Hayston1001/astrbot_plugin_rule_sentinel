@@ -532,10 +532,16 @@ let countApplied = 0;
 let jumpToRecord = () => {};
 const busy = new Set();
 const discarding = new Set();
+const applying = new Map();
+const retrying = new Set();
+const rulesCache = new Map();
+const executingRules = new Set();
+const ruleKeyOf = (message, ruleId) => JSON.stringify([message.platform_id, message.group_id, message.message_id, ruleId]);
 let showFeedback = (message) => { byId("overview-pending-status").textContent = message; };
 const messageKey = (item) => JSON.stringify([item.platform_id, item.group_id, item.message_id]);
 const actionNames = {mute: "禁言", recall: "撤回", reply: "发言"};
-const modeReasons = {rule: "规则设置为人工确认", peer_tie: "同级规则命中, 统一人工确认"};
+const modeReasons = {rule: "规则设置为人工确认", peer_tie: "同级规则命中, 统一人工确认",
+  review: "人工复核后按规则处理"};
 const checkStatuses = {unknown: "执行结果不明", review: "执行前检查未通过, 需要复核", executing: "执行状态未确认"};
 const checkReasons = {decision_error: "模型判定失败", decision_timeout: "模型判定超时",
   context_length_exceeded: "内容超过模型处理限制", chat_context_unavailable: "上下文快照不可用",
@@ -575,9 +581,9 @@ function waited(value) {
   if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
   return `${Math.floor(seconds / 86400)} 天`;
 }
-function progress() {
+function progress(running = false) {
   const list = element("ol", "action-progress");
-  for (const [label, state] of [["判定完成", "done"], ["待确认", "current"], ["执行结果尚未产生", "future"]]) {
+  for (const [label, state] of [["判定完成", "done"], [running ? "执行中" : "待确认", "current"], ["执行结果尚未产生", "future"]]) {
     const item = element("li", "", label);
     item.dataset.state = state;
     list.appendChild(item);
@@ -660,7 +666,7 @@ function resultMessage(action, result) {
   return labels[result?.status] || ["执行状态未知, 请查看判定记录.", "warning"];
 }
 function focusKey(value) {
-  Array.from(byId("overview-pending-list").querySelectorAll("button[data-focus-key]"))
+  Array.from(byId("overview-pending-list").querySelectorAll("[data-focus-key]"))
     .find((item) => item.dataset.focusKey === value)?.focus({preventScroll: true});
 }
 function itemButton(label, key, handler, ariaLabel) {
@@ -725,6 +731,8 @@ function ruleResultMessage(result) {
 }
 function ruleControls(message, ruleId, count, executionAllowed) {
   const key = `r:${messageKey(message)}|${ruleId}`;
+  const scopeKey = ruleKeyOf(message, ruleId);
+  const running = executingRules.has(scopeKey);
   const name = groupNames.get(JSON.stringify([message.platform_id, message.group_id])) || "未命名群";
   const holder = element("div", "overview-pending-rule-controls");
   const labelBase = `规则 ${ruleId}, ${name}`;
@@ -732,6 +740,7 @@ function ruleControls(message, ruleId, count, executionAllowed) {
     const all = itemButton(`确认本规则全部 (${count} 项)`, `${key}:execute`, async () => {
       if (busy.has(key)) return;
       busy.add(key);
+      executingRules.add(scopeKey);
       all.disabled = true;
       try {
         const result = validateRuleResult(await bridge.apiPost("execute-rule", {
@@ -741,17 +750,20 @@ function ruleControls(message, ruleId, count, executionAllowed) {
         showFeedback("无法确认规则的执行结果, 请查看判定记录后再操作.", "warning");
       } finally {
         busy.delete(key);
+        executingRules.delete(scopeKey);
         await refreshPending(true);
       }
     }, `确认本规则全部动作, ${count} 项, ${labelBase}`);
-    all.disabled = busy.has(key) || !executionAllowed;
+    all.disabled = busy.has(key) || !executionAllowed || running;
     if (!executionAllowed) all.title = "当前不允许真实执行";
+    if (running) all.title = "本规则的动作正在执行";
     const giveUp = itemButton("放弃本规则剩余", `${key}:discard`, () => {
       discarding.add(key);
       renderPending();
       focusKey(`${key}:cancel`);
     }, `放弃本规则剩余动作, ${count} 项, ${labelBase}`);
-    giveUp.disabled = busy.has(key);
+    giveUp.disabled = busy.has(key) || running;
+    if (running) giveUp.title = "本规则的动作正在执行";
     holder.appendChild(all);
     holder.appendChild(giveUp);
     return holder;
@@ -766,6 +778,199 @@ function ruleControls(message, ruleId, count, executionAllowed) {
     return result;
   }, labelBase);
   return controls.holder;
+}
+function rulesFor(message) {
+  const key = messageKey(message);
+  if (!rulesCache.has(key)) {
+    const request = bridge.apiGet("rules", {platform_id: message.platform_id, group_id: message.group_id})
+      .then((rules) => (Array.isArray(rules) ? rules.filter((rule) => rule && rule.enabled !== false) : []))
+      .catch((error) => { rulesCache.delete(key); throw error; });
+    rulesCache.set(key, request);
+  }
+  return rulesCache.get(key);
+}
+function muteActionOf(rule) {
+  return (Array.isArray(rule?.actions) ? rule.actions : []).find((item) => item && item.type === "mute") || null;
+}
+function applyDurations(rule, state) {
+  const mute = muteActionOf(rule);
+  if (mute?.duration_mode === "strict") return state.severity ? [mute.severity_seconds[state.severity]] : [];
+  if (mute?.duration_mode === "autonomous") return [state.duration];
+  return [];
+}
+function applyPreview(rule, state) {
+  const parts = [];
+  for (const action of (Array.isArray(rule?.actions) ? rule.actions : [])) {
+    if (!action || !Object.hasOwn(actionNames, action.type)) continue;
+    if (action.type !== "mute") parts.push(actionNames[action.type]);
+    else if (action.duration_mode === "cumulative") parts.push("累计禁言 (确认时计入并计算时长)");
+    else {
+      const [value] = applyDurations(rule, state);
+      parts.push(`禁言 ${Number.isSafeInteger(value) && value > 0 ? duration(value) : "时长待选"}`);
+    }
+  }
+  return parts.join(", ");
+}
+function applyInputValid(rule, state) {
+  const mute = muteActionOf(rule);
+  if (!mute) return true;
+  if (mute.duration_mode === "strict") return Boolean(state.severity) && Number.isSafeInteger(mute.severity_seconds[state.severity]);
+  if (mute.duration_mode === "autonomous") return Number.isSafeInteger(state.duration) && state.duration > 0;
+  return true;
+}
+function applyForm(message, check, key, label) {
+  const state = applying.get(key);
+  const holder = element("div", "overview-pending-buttons is-confirming");
+  const stop = (text) => {
+    holder.appendChild(element("p", "overview-pending-warning", text));
+    holder.appendChild(itemButton("取消", `${key}:apply-cancel`, () => { applying.delete(key); renderPending(); },
+      `取消, ${label}`));
+    return holder;
+  };
+  if (!state.rules && !state.error) {
+    holder.appendChild(element("p", "field-help", "正在读取本群规则..."));
+    rulesFor(message).then((rules) => {
+      const current = applying.get(key);
+      if (!current) return;
+      current.rules = rules;
+      const first = rules[0];
+      const mute = muteActionOf(first);
+      if (first && !current.rule_id) {
+        current.rule_id = first.rule_id;
+        if (mute?.duration_mode === "strict") current.severity = Object.keys(mute.severity_seconds)[0] || "";
+      }
+      renderPending();
+    }).catch(() => {
+      const current = applying.get(key);
+      if (!current) return;
+      current.error = "无法读取本群规则, 请刷新后重试.";
+      renderPending();
+    });
+    return holder;
+  }
+  if (state.error) return stop(state.error);
+  if (!state.rules.length) return stop("本群没有启用中的规则, 无法按规则处理.");
+  const rule = state.rules.find((item) => item.rule_id === state.rule_id) || state.rules[0];
+  state.rule_id = rule.rule_id;
+  const select = element("select", "overview-pending-select");
+  select.setAttribute("aria-label", `选择要执行的规则, ${label}`);
+  select.dataset.focusKey = `${key}:apply-rule`;
+  for (const candidate of state.rules) {
+    const node = element("option", "", candidate.rule_id);
+    node.value = candidate.rule_id;
+    if (candidate.rule_id === rule.rule_id) node.selected = true;
+    select.appendChild(node);
+  }
+  select.value = rule.rule_id;
+  select.addEventListener("change", () => {
+    state.rule_id = select.value;
+    const next = state.rules.find((item) => item.rule_id === select.value);
+    const mute = muteActionOf(next);
+    state.severity = mute?.duration_mode === "strict" ? (Object.keys(mute.severity_seconds)[0] || "") : undefined;
+    state.duration = undefined;
+    renderPending();
+    focusKey(`${key}:apply-rule`);
+  });
+  holder.appendChild(select);
+  const mute = muteActionOf(rule);
+  const preview = element("p", "field-help", `将执行: ${applyPreview(rule, state)}`);
+  const run = itemButton("按此规则执行", `${key}:apply-run`, async () => {
+    if (busy.has(key)) return;
+    const selected = state.rules.find((item) => item.rule_id === state.rule_id) || {};
+    const muteAction = muteActionOf(selected);
+    const body = {platform_id: message.platform_id, group_id: message.group_id, message_id: message.message_id,
+      event_id: check.event_id, rule_id: state.rule_id};
+    if (muteAction?.duration_mode === "strict") body.severity = state.severity;
+    if (muteAction?.duration_mode === "autonomous") body.duration_seconds = state.duration;
+    busy.add(key);
+    executingRules.add(ruleKeyOf(message, state.rule_id));
+    run.disabled = true;
+    try {
+      const response = await bridge.apiPost("review-apply", body);
+      if (!response || response.status !== "applied" || typeof response.rule_id !== "string") throw new Error("invalid result");
+      applying.delete(key);
+      showFeedback(...ruleResultMessage(validateRuleResult(response.result)));
+    } catch {
+      showFeedback("无法按规则处理, 请刷新后重试.", "error");
+    } finally {
+      busy.delete(key);
+      executingRules.delete(ruleKeyOf(message, state.rule_id));
+      await refreshPending(true);
+    }
+  }, `按此规则执行, ${label}`);
+  const update = () => {
+    preview.textContent = `将执行: ${applyPreview(rule, state)}`;
+    run.disabled = busy.has(key) || !applyInputValid(rule, state);
+    if (run.disabled && !applyInputValid(rule, state)) run.title = "请先选择完整的禁言参数";
+    else run.removeAttribute("title");
+  };
+  if (mute?.duration_mode === "strict") {
+    const severity = element("select", "overview-pending-select");
+    severity.setAttribute("aria-label", `选择严重级别, ${label}`);
+    severity.dataset.focusKey = `${key}:apply-severity`;
+    for (const [name, seconds] of Object.entries(mute.severity_seconds || {})) {
+      const node = element("option", "", `${name} (${duration(seconds)})`);
+      node.value = name;
+      if (name === state.severity) node.selected = true;
+      severity.appendChild(node);
+    }
+    severity.value = state.severity || "";
+    severity.addEventListener("change", () => { state.severity = severity.value; update(); });
+    holder.appendChild(severity);
+  } else if (mute?.duration_mode === "autonomous") {
+    const input = element("input", "overview-pending-select");
+    input.type = "number";
+    input.min = "1";
+    input.placeholder = "禁言时长 (秒)";
+    input.setAttribute("aria-label", `禁言时长 (秒), ${label}`);
+    input.dataset.focusKey = `${key}:apply-duration`;
+    if (Number.isSafeInteger(state.duration)) input.value = String(state.duration);
+    input.addEventListener("input", () => {
+      state.duration = Number.isSafeInteger(Number(input.value)) ? Number(input.value) : undefined;
+      update();
+    });
+    holder.appendChild(input);
+  }
+  holder.appendChild(preview);
+  const warning = element("p", "overview-pending-warning",
+    "将按当前规则配置逐项执行这些动作, 会真实调用平台且无法恢复. 该消息按此规则计入违规累计.");
+  warning.setAttribute("role", "alert");
+  holder.appendChild(warning);
+  update();
+  const cancel = itemButton("取消", `${key}:apply-cancel`, () => { applying.delete(key); renderPending(); },
+    `取消, ${label}`);
+  holder.appendChild(run);
+  holder.appendChild(cancel);
+  return holder;
+}
+function retryControls(check, key, label) {
+  const holder = element("div", "overview-pending-buttons is-confirming");
+  const warning = element("p", "overview-pending-warning",
+    "将再次调用平台执行该动作, 可能重复执行 (例如重复发言). 请先在群里核对实际结果, 且无法恢复.");
+  warning.setAttribute("role", "alert");
+  holder.appendChild(warning);
+  const confirm = itemButton("确认重新执行", `${key}:retry-confirm`, async () => {
+    if (busy.has(key)) return;
+    busy.add(key);
+    confirm.disabled = true;
+    try {
+      const result = await bridge.apiPost("retry-action", {intent_id: check.intent_id});
+      if (!result || typeof result.status !== "string") throw new Error("invalid result");
+      retrying.delete(key);
+      showFeedback(...resultMessage(check, result));
+    } catch {
+      showFeedback("无法重新执行, 请刷新后重试.", "error");
+    } finally {
+      busy.delete(key);
+      await refreshPending(true);
+    }
+  }, `确认重新执行, ${label}`);
+  confirm.classList.add("overview-pending-danger");
+  const cancel = itemButton("取消", `${key}:retry-cancel`, () => { retrying.delete(key); renderPending(); },
+    `取消, ${label}`);
+  holder.appendChild(confirm);
+  holder.appendChild(cancel);
+  return holder;
 }
 function renderPending() {
   const list = byId("overview-pending-list");
@@ -810,10 +1015,11 @@ function renderPending() {
         groups.get(action.rule_id).push(action);
       }
       for (const [ruleId, ruleActions] of groups) {
+        const running = executingRules.has(ruleKeyOf(message, ruleId));
         const group = element("section", "overview-pending-rule");
         const head = element("div", "overview-pending-rule-head");
         head.appendChild(element("strong", "overview-pending-rule-id", `规则: ${ruleId}`));
-        head.appendChild(element("span", "overview-pending-meta", `${ruleActions.length} 项待确认`));
+        head.appendChild(element("span", "overview-pending-meta", running ? `${ruleActions.length} 项执行中` : `${ruleActions.length} 项待确认`));
         group.appendChild(head);
         group.appendChild(ruleControls(message, ruleId, ruleActions.length, message.execution_allowed));
         const actions = element("ol", "overview-pending-actions");
@@ -828,7 +1034,7 @@ function renderPending() {
           if (action.expires_at && Number.isFinite(Date.parse(action.expires_at)) && Date.parse(action.expires_at) <= Date.now()) {
             item.appendChild(element("p", "field-help", "动作可能已到期, 确认时将重新核验."));
           }
-          item.appendChild(progress());
+          item.appendChild(progress(running));
           item.appendChild(element("p", "field-help", cumulative
             ? "确认时计入本次违规并计算时长. 若成员已被禁言, 本次时长接在原到期时间后."
             : `确认将只尝试执行这一项${actionNames[action.action]}, 不会执行同一消息的其他动作, 实际结果以执行记录为准.`));
@@ -838,7 +1044,9 @@ function renderPending() {
             if (!result || typeof result.closed !== "boolean" || result.closed !== true && result.already_closed !== true) throw new Error("invalid result");
             return result;
           }, label);
-          if (!discarding.has(key)) {
+          if (running) {
+            controls.holder.appendChild(element("p", "field-help", "本规则的动作正在逐项执行, 请稍候; 执行结束后会显示各项结果."));
+          } else if (!discarding.has(key)) {
             const execute = itemButton("确认执行", `${key}:execute`, async () => {
               if (busy.has(key)) return;
               busy.add(key);
@@ -882,8 +1090,20 @@ function renderPending() {
         item.appendChild(element("strong", "", text.title));
         item.appendChild(element("p", "field-help", text.detail));
         if (check.rule_id) item.appendChild(element("p", "field-help", `规则: ${check.rule_id}`));
-        item.appendChild(element("p", "field-help", "不能在这里执行. 请在判定记录中核对实际情况, 核查完成后可标记为已核查."));
         const label = `${text.title}, ${name}`;
+        if (check.kind === "event" && applying.has(key)) {
+          item.appendChild(applyForm(message, check, key, label));
+          checks.appendChild(item);
+          continue;
+        }
+        if (check.kind === "intent" && retrying.has(key)) {
+          item.appendChild(retryControls(check, key, label));
+          checks.appendChild(item);
+          continue;
+        }
+        item.appendChild(element("p", "field-help", check.kind === "event"
+          ? "在群里核对消息后, 可按当前规则直接处理并执行动作, 或标记为已核查."
+          : "请先在群里核对实际结果, 再决定重新执行该动作或标记为已核查."));
         const controls = closeControls(key, "check", "核查项", async () => {
           const body = check.kind === "intent" ? {target: "intent_check", intent_id: id} : {target: "event_check", event_id: id};
           const result = await bridge.apiPost("review-close", body);
@@ -891,6 +1111,21 @@ function renderPending() {
           return result;
         }, label);
         if (!discarding.has(key)) {
+          if (message.execution_allowed) {
+            const act = check.kind === "event"
+              ? itemButton("按规则处理", `${key}:apply`, () => {
+                  applying.set(key, {});
+                  renderPending();
+                  focusKey(`${key}:apply-rule`);
+                }, `按规则处理, ${label}`)
+              : itemButton("重新执行", `${key}:retry`, () => {
+                  retrying.add(key);
+                  renderPending();
+                  focusKey(`${key}:retry-confirm`);
+                }, `重新执行, ${label}`);
+            act.disabled = busy.has(key);
+            controls.holder.appendChild(act);
+          }
           const mark = itemButton("标记已核查", `${key}:mark`, () => {
             discarding.add(key);
             renderPending();
@@ -908,7 +1143,7 @@ function renderPending() {
   }
   byId("overview-pending-more").hidden = pendingCursor === null;
   if (focused) {
-    const focus = Array.from(list.querySelectorAll("button[data-focus-key]"))
+    const focus = Array.from(list.querySelectorAll("[data-focus-key]"))
       .find((item) => item.dataset.focusKey === focused && !item.disabled);
     focus?.focus({preventScroll: true});
   }

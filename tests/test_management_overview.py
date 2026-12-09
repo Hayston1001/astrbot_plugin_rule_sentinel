@@ -268,6 +268,48 @@ class ManagementOverviewTests(unittest.TestCase):
         expect(first.get_by_role("button", name=re.compile("放弃执行禁言"))).to_be_enabled()
         expect(first.get_by_role("button", name=re.compile("标记已核查"))).to_be_enabled()
 
+    def test_review_checks_can_apply_a_rule_or_retry_after_inline_confirmation(self):
+        from playwright.sync_api import expect
+        page = self.page
+        page.goto(self.url + "?scenario=review-apply")
+        page.locator("#overview-customize").wait_for(state="visible")
+        expect(page.locator("#overview-pending-count")).to_have_text("1 条消息待复核 (0 个可确认动作, 2 项需核查)")
+        first = page.locator(".overview-pending-message").first
+        first.locator("summary").click()
+        page.evaluate("""async () => {
+          for (const item of window.quickStartMock.pending) item.execution_allowed = false;
+          await window.SentinelOverview.refresh();
+        }""")
+        expect(first.get_by_role("button", name=re.compile("^按规则处理"))).to_have_count(0)
+        expect(first.get_by_role("button", name=re.compile("^重新执行"))).to_have_count(0)
+        page.evaluate("""async () => {
+          for (const item of window.quickStartMock.pending) item.execution_allowed = true;
+          await window.SentinelOverview.refresh();
+        }""")
+        first.get_by_role("button", name=re.compile("^按规则处理")).click()
+        controls = first.locator(".overview-pending-buttons").first
+        expect(controls).to_contain_text("将执行: 撤回, 禁言 1分钟")
+        expect(controls).to_contain_text("会真实调用平台且无法恢复")
+        expect(controls).to_contain_text("计入违规累计")
+        selects = first.locator("select")
+        expect(selects.first).to_have_value("no-ads")
+        selects.nth(1).select_option("high")
+        expect(controls).to_contain_text("将执行: 撤回, 禁言 10分钟")
+        self.assertEqual(page.evaluate("window.quickStartMock.reviewApplyPosts"), [])
+        first.get_by_role("button", name=re.compile("^按此规则执行")).click()
+        expect(page.locator("#feedback-region")).to_contain_text("本规则的 1 项动作已执行")
+        self.assertEqual(page.evaluate("window.quickStartMock.reviewApplyPosts"),
+                         [{"platform_id": "p", "group_id": "g", "message_id": "m1", "event_id": 601,
+                           "rule_id": "no-ads", "severity": "high"}])
+        expect(page.locator("#overview-pending-count")).to_have_text("1 条消息待复核 (0 个可确认动作, 1 项需核查)")
+        first.get_by_role("button", name=re.compile("^重新执行")).click()
+        expect(first.get_by_role("alert").first).to_contain_text("可能重复执行")
+        self.assertEqual(page.evaluate("window.quickStartMock.retryActionPosts"), [])
+        first.get_by_role("button", name=re.compile("^确认重新执行")).click()
+        expect(page.locator("#feedback-region")).to_contain_text("禁言已执行")
+        self.assertEqual(page.evaluate("window.quickStartMock.retryActionPosts"), [{"intent_id": 602}])
+        expect(page.locator("#overview-pending-empty")).to_be_visible()
+
     def test_nav_badge_counts_messages_in_every_group_on_every_tab(self):
         from playwright.sync_api import expect
         page = self.page

@@ -47,6 +47,24 @@ class ManagementTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.service.event_detail("api_key:key", "p", "g", "m", event["id"])
 
+    def test_review_apply_and_retry_check_identity_and_field_shape(self):
+        self.queue.record_skip(platform_id="p", group_id="g", message_id="m", reason="empty_text")
+        event = self.queue.list_events(platform_id="p", group_id="g")[0]
+        fields = dict(platform_id="p", group_id="g", message_id="m", event_id=event["id"],
+                      rule_id="r", severity="low")
+        for actor in (None, "", "api_key:123"):
+            with self.subTest(actor=actor), self.assertRaises(PermissionError):
+                self.service.review_apply(actor, fields)
+            with self.assertRaises(PermissionError):
+                self.service.retry_action(actor, {"intent_id": 1})
+        for bad in [None, {}, {**fields, "extra": 1},
+                    {key: value for key, value in fields.items() if key != "rule_id"}]:
+            with self.subTest(fields=bad), self.assertRaises(ValueError):
+                self.service.review_apply("admin", bad)
+        for bad in [None, {}, {"intent_id": "x"}, {"intent_id": 999}, {"intent_id": 1, "more": 2}]:
+            with self.subTest(fields=bad), self.assertRaises(ValueError):
+                self.service.retry_action("admin", bad)
+
     def test_authorized_rule_and_audit_operations(self):
         saved = self.service.confirm("admin", self.service.preview("admin", self.fields))
         self.assertEqual(saved["modified_by"], "admin")

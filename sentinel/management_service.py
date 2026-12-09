@@ -213,6 +213,40 @@ class ManagementService:
         return self.queue.close_review_item(target=fields["target"], actor=actor,
                                             intent_id=fields.get("intent_id"), event_id=fields.get("event_id"))
 
+    def review_apply(self, actor, fields):
+        """Apply one rule's current actions to a reviewed message and close the review.
+
+        Returns the applied scope so the caller can execute the created
+        confirmable actions in order. The platform is not called here.
+        """
+        if not self.actor_allowed(actor):
+            raise PermissionError("not authorized")
+        allowed = {"platform_id", "group_id", "message_id", "event_id", "rule_id", "severity", "duration_seconds"}
+        if (not isinstance(fields, dict) or not {"platform_id", "group_id", "message_id", "event_id", "rule_id"} <= set(fields)
+                or set(fields) - allowed):
+            raise ValueError("invalid review item")
+        platform_id, group_id, message_id, rule_id = (fields[key] for key in
+                                                      ("platform_id", "group_id", "message_id", "rule_id"))
+        self._check(actor, platform_id, group_id)
+        applied = self.queue.apply_review_rule(platform_id=platform_id, group_id=group_id, message_id=message_id,
+                                               event_id=fields["event_id"], rule_id=rule_id, actor=actor,
+                                               severity=fields.get("severity"),
+                                               duration_seconds=fields.get("duration_seconds"))
+        return {"platform_id": platform_id, "group_id": group_id, "message_id": message_id, **applied}
+
+    def retry_action(self, actor, fields):
+        """Authorize one human retry of an unresolved execution intent."""
+        if not self.actor_allowed(actor):
+            raise PermissionError("not authorized")
+        if (not isinstance(fields, dict) or set(fields) != {"intent_id"}
+                or type(fields["intent_id"]) is not int or fields["intent_id"] <= 0):
+            raise ValueError("invalid execution request")
+        identity = self.queue.intent_identity(fields["intent_id"])
+        if identity is None:
+            raise ValueError("invalid execution request")
+        self._check(actor, identity["platform_id"], identity["group_id"])
+        return identity
+
     def rule_confirmation_scope(self, actor, fields):
         """Validate the message and rule scope of a rule-level confirmation."""
         if not self.actor_allowed(actor):

@@ -56,6 +56,15 @@ class ManagementUiTests(unittest.TestCase):
                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_review_pending_apply_retry_and_executing_states(self):
+        if not shutil.which("node"):
+            self.skipTest("node is unavailable")
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run([shutil.which("node"), str(root / "tests" / "management_review_probe.mjs"),
+                                 str(root / "views" / "management" / "overview.js")],
+                                capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def _check_image_viewer_zoom_buttons_have_accessible_icons(self):
         root = Path(__file__).resolve().parents[1]
         html = (root / "views" / "management" / "index.html").read_text(encoding="utf-8")

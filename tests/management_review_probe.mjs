@@ -34,6 +34,7 @@ function node(tag = "div") {
       const visit = (current) => {
         for (const child of current.children) {
           if ((selector === "details[open]" && child.tag === "details" && child.open)
+              || (selector === "[data-focus-key]" && child.dataset.focusKey !== undefined)
               || (selector === "button[data-focus-key]" && child.tag === "button" && child.dataset.focusKey !== undefined)) found.push(child);
           visit(child);
         }
@@ -57,6 +58,18 @@ let failRead = false;
 let failClose = false;
 let executeResult = {status: "succeeded", current_status: "succeeded", reason_code: null};
 let ruleResult = null;
+let failApply = false;
+let failRetry = false;
+let applyHold = null;
+function holdReviewApply() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  applyHold = {promise, release};
+  return release;
+}
+let applyResult = {status: "applied", rule_id: "no-ads", rule_version: 2, intent_ids: [1],
+  result: {actions: [{intent_id: 1, status: "succeeded"}], stopped: false, remaining: 0}};
+let retryResult = {status: "succeeded", current_status: "succeeded", reason_code: null};
 const action = (id, kind, reasonText) => ({id, action: kind, mode: "confirm", mode_reason: reasonText, status: "pending_confirm", rule_id: "no-ads",
   rule_version: 2, duration_seconds: kind === "mute" ? 600 : null, expires_at: "2099-01-01T00:00:00Z", message_time: null,
   action_index: 0, reason_code: null, created_at: "2025-01-01T00:00:00Z", detail: JSON.stringify({proposal: {reason: "重复推广"}})});
@@ -81,12 +94,17 @@ function snapshot(params) {
     next_before_id: rows.length > limit ? rows[limit - 1].cursor : null});
 }
 function clean() { store = store.filter((item) => item.actions.length || item.checks.length); }
+const groupRules = [{platform_id: "p", group_id: "g", rule_id: "no-ads", version: 2, enabled: true, text: "禁止广告",
+    actions: [{type: "recall"}, {type: "mute", duration_mode: "strict", severity_seconds: {low: 60, high: 600}}]},
+  {platform_id: "p", group_id: "g", rule_id: "sensitive", version: 1, enabled: true, text: "敏感话题",
+    actions: [{type: "reply", template: "later"}]}];
 globalThis.window.AstrBotPluginView = {
   async ready() {},
   async apiGet(endpoint, params) {
     requests.push({endpoint, params});
     if (endpoint === "overview-layout") return {cards: []};
     if (endpoint === "pending-reviews") return snapshot(params);
+    if (endpoint === "rules") return structuredClone(groupRules);
     throw new Error("unexpected endpoint");
   },
   async apiPost(endpoint, body) {
@@ -121,6 +139,30 @@ globalThis.window.AstrBotPluginView = {
       clean();
       if (body.target === "rule_actions") return {closed, already_closed: 0, closed_by: "admin", closed_at: "2026-01-01T00:00:00Z"};
       return {closed: true, already_closed: false, closed_by: "admin", closed_at: "2026-01-01T00:00:00Z"};
+    }
+    if (endpoint === "review-apply") {
+      if (failApply) throw new Error("unavailable");
+      for (const item of store) {
+        item.checks = item.checks.filter((entry) => !(entry.kind === "event" && entry.event_id === body.event_id));
+        if (item.platform_id === body.platform_id && item.group_id === body.group_id
+            && item.message_id === body.message_id) {
+          item.actions = [action(21, "recall", "review"), action(22, "mute", "review"), action(23, "reply", "review")];
+        }
+      }
+      clean();
+      if (applyHold) { const hold = applyHold; applyHold = null; await hold.promise; }
+      for (const item of store) item.actions = item.actions.filter((entry) => ![21, 22, 23].includes(entry.id));
+      clean();
+      const result = applyResult;
+      return result;
+    }
+    if (endpoint === "retry-action") {
+      if (failRetry) throw new Error("unavailable");
+      for (const item of store) {
+        item.checks = item.checks.filter((entry) => !(entry.kind === "intent" && entry.intent_id === body.intent_id));
+      }
+      clean();
+      return retryResult;
     }
     throw new Error("unexpected post");
   },
@@ -260,6 +302,101 @@ assert.equal(elements["overview-pending-empty"].hidden, false);
 assert.equal(elements["overview-pending-count"].hidden, true);
 assert.equal(badge.hidden, true);
 assert.equal(posts.filter((entry) => entry.endpoint === "execute-action").length, 2);
+
+// A judgment check can be handled by applying the current rule; an unresolved action is retried only after an explicit confirmation.
+seed();
+await overview.refresh();
+store[0].execution_allowed = false;
+await overview.refresh();
+assert.ok(!button("e:31:apply"));
+assert.ok(!button("i:21:retry"));
+assert.ok(button("e:31:mark"));
+store[0].execution_allowed = true;
+await overview.refresh();
+assert.match(elements["overview-pending-list"].textContent, /可按当前规则直接处理并执行动作/);
+assert.match(elements["overview-pending-list"].textContent, /再决定重新执行该动作或标记为已核查/);
+const focusNode = (key) => elements["overview-pending-list"].querySelectorAll("[data-focus-key]")
+  .find((item) => item.dataset.focusKey === key);
+await button("e:31:apply").trigger("click");
+await settle();
+const ruleSelect = focusNode("e:31:apply-rule");
+assert.ok(ruleSelect);
+assert.equal(ruleSelect.value, "no-ads");
+assert.match(elements["overview-pending-list"].textContent, /将执行: 撤回, 禁言 1分钟/);
+assert.match(elements["overview-pending-list"].textContent, /会真实调用平台且无法恢复/);
+assert.match(elements["overview-pending-list"].textContent, /计入违规累计/);
+const severity = focusNode("e:31:apply-severity");
+assert.ok(severity);
+severity.value = "high";
+await severity.trigger("change");
+assert.match(elements["overview-pending-list"].textContent, /将执行: 撤回, 禁言 10分钟/);
+ruleSelect.value = "sensitive";
+await ruleSelect.trigger("change");
+assert.match(elements["overview-pending-list"].textContent, /将执行: 发言/);
+assert.ok(!focusNode("e:31:apply-severity"));
+focusNode("e:31:apply-rule").value = "no-ads";
+await focusNode("e:31:apply-rule").trigger("change");
+await button("e:31:apply-run").trigger("click");
+assert.deepEqual(posts.at(-1), {endpoint: "review-apply", body: {platform_id: "p", group_id: "g", message_id: "m1",
+  event_id: 31, rule_id: "no-ads", severity: "low"}});
+assert.deepEqual(feedback.at(-1), ["本规则的 1 项动作已执行.", "success"]);
+assert.ok(!button("e:31:apply"));
+assert.ok(button("i:21:retry"));
+
+// Applying again after a failure keeps the form open until cancelled.
+seed();
+await overview.refresh();
+await button("e:31:apply").trigger("click");
+await settle();
+failApply = true;
+await button("e:31:apply-run").trigger("click");
+assert.equal(feedback.at(-1)[1], "error");
+assert.ok(button("e:31:apply-run"));
+failApply = false;
+await button("e:31:apply-cancel").trigger("click");
+assert.ok(button("e:31:apply"));
+
+// While a one-click sequence runs, its actions show as executing and never offer a second confirmation.
+seed();
+await overview.refresh();
+const releaseApply = holdReviewApply();
+await button("e:31:apply").trigger("click");
+await settle();
+const applyingRun = button("e:31:apply-run").trigger("click");
+await settle();
+await overview.refresh();
+assert.match(elements["overview-pending-list"].textContent, /3 项执行中/);
+assert.match(elements["overview-pending-list"].textContent, /本规则的动作正在逐项执行/);
+assert.ok(!button("a:21:execute"));
+assert.ok(!button("a:21:discard"));
+const runningKey = `r:${JSON.stringify(["p", "g", "m1"])}|no-ads`;
+assert.equal(button(`${runningKey}:execute`).disabled, true);
+assert.equal(button(`${runningKey}:discard`).disabled, true);
+releaseApply();
+await applyingRun;
+assert.match(feedback.at(-1)[0], /已执行/);
+assert.ok(!button("a:21:execute"));
+assert.ok(button("i:21:retry"));
+
+// Retrying an unresolved action needs a confirmation that states it may repeat.
+seed();
+await overview.refresh();
+const retryPosts = posts.length;
+await button("i:21:retry").trigger("click");
+assert.match(elements["overview-pending-list"].textContent, /可能重复执行/);
+assert.ok(button("i:21:retry-confirm"));
+await button("i:21:retry-cancel").trigger("click");
+assert.equal(posts.length, retryPosts);
+await button("i:21:retry").trigger("click");
+failRetry = true;
+await button("i:21:retry-confirm").trigger("click");
+assert.equal(feedback.at(-1)[1], "error");
+failRetry = false;
+await button("i:21:retry-confirm").trigger("click");
+assert.deepEqual(posts.at(-1), {endpoint: "retry-action", body: {intent_id: 21}});
+assert.deepEqual(feedback.at(-1), ["禁言已执行.", "success"]);
+assert.ok(!button("i:21:retry"));
+assert.ok(button("e:31:mark"));
 
 // Rule-level confirmation groups actions under their rule and can confirm or give up all of them.
 seed();

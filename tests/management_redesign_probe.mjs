@@ -33,6 +33,8 @@ const firstPage = Array.from({length: 50}, (_, index) => ({id: 100 - index, mess
   events: [{id: index * 2 + 100, status: "started", created_at: "2026-01-01T00:00:00Z"},
     {id: index * 2 + 101, status: index % 2 ? "no_action" : "proposed", created_at: "2026-01-01T00:00:01Z"}]}));
 for (const [index, row] of firstPage.entries()) row.created_at = new Date(Date.UTC(2026, 0, 1, 0, 0, 50 - index)).toISOString();
+firstPage[0].events.push({id: 900, status: "review", created_at: "2026-01-01T00:00:02Z",
+  closure: {kind: "applied", closed_by: "reviewer", closed_at: "2026-01-01T00:00:03Z", rule_id: "no-ads"}});
 firstPage[0].detail = JSON.stringify({proposal: {rule_id: "no-ads", rule_version: 1, action: "mute"}, model_latency_ms: 5});
 firstPage[2].detail = JSON.stringify({proposal: {rule_id: "ads", rule_version: 1, action: "mute", reason: "unique reason for searching"}, model_latency_ms: 900});
 firstPage[4].detail = JSON.stringify({model_latency_ms: 10});
@@ -302,6 +304,11 @@ assert.ok(!rawAt(0).open);
 assert.match(rawAt(0).children[1].textContent, /trace-1/);
 assert.match(section(detail, "判定过程").children[1].children[0].textContent, /处理中/);
 assert.match(section(detail, "判定过程").children[1].children[1].textContent, /拟执行/);
+const timeline = section(detail, "判定过程").children[1];
+assert.match(timeline.children[2].textContent, /需复核/);
+assert.match(timeline.children[3].textContent, /人工复核: 已按规则处理/);
+assert.match(timeline.children[3].textContent, /规则: no-ads/);
+assert.match(timeline.children[3].textContent, /操作人: reviewer/);
 assert.match(section(detail, "处理动作").children[1].children[0].children[1].textContent, /到期时间/);
 const plannedActions = section(detailAt(40), "处理动作").children[1].children;
 assert.deepEqual(plannedActions.map((item) => item.children[0].children[0].textContent), ["1. 撤回", "2. 发言", "3. 禁言 1分钟"]);

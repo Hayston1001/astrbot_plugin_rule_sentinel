@@ -65,6 +65,36 @@ class MuteExecutionStore:
              intent["target_sender_id"], intent["rule_id"])).fetchone()
         return row[0] if row else None
 
+    def retry_intent(self, intent_id):
+        """Move one unresolved intent back to a claimable retry state.
+
+        For a human who checked the real state and wants the original action
+        executed again. Unknown results are never retried automatically.
+        """
+        if type(intent_id) is not int or intent_id <= 0:
+            raise ValueError("invalid execution request")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM execution_intents WHERE id=?", (intent_id,)).fetchone()
+            if row is None:
+                raise ValueError("unknown intent")
+            intent = dict(row)
+            if intent["status"] not in ("unknown", "review") or intent["attempts"] >= 3:
+                db.commit()
+                return None
+            now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            db.execute("UPDATE execution_intents SET status='pending_retry', updated_at=? WHERE id=?",
+                       (now, intent_id))
+            db.commit()
+            self._notify(intent_id)
+            return intent
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def begin_attempt(self, intent_id, *, requested_mode, allow_retry=False, required_action=None):
         """Atomically claim an intent and persist an attempt before any HTTP call.
 

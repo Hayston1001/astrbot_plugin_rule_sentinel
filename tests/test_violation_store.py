@@ -71,6 +71,19 @@ class ViolationStoreTests(unittest.TestCase):
         finally:
             db.close()
 
+    def intent(self, event, message, *, platform="bot", group="group", rule="rule", sender="member"):
+        db = self.queue._connect()
+        try:
+            with db:
+                return db.execute("""INSERT INTO execution_intents
+                    (source_event_id, source_attempt_id, platform_id, group_id, message_id, rule_id, rule_version,
+                     action, target_sender_id, mode, status, created_at, updated_at, plan_id, action_index)
+                    VALUES (?, 'attempt', ?, ?, ?, ?, 1, 'mute', ?, 'confirm', 'pending_confirm', ?, ?, ?, 0)""",
+                    (event, platform, group, message, rule, sender,
+                     START.isoformat(), START.isoformat(), f"event:{event}")).lastrowid
+        finally:
+            db.close()
+
     def test_activation_is_inclusive_without_backfilling(self):
         old = self.judgment("old", admitted_at=None)
         self.queue.initialize()
@@ -248,11 +261,20 @@ class ViolationStoreTests(unittest.TestCase):
 
     def test_rejects_missing_mismatched_and_unaccepted_source(self):
         event = self.judgment("somewhere-else")
-        for bad_event in [event, self.judgment("one", status="no_action"),
-                          self.judgment("one", status="review"), 999]:
-            with self.subTest(bad_event=bad_event), self.assertRaisesRegex(ValueError, "matching"):
+        reviewed = self.judgment("one", status="review")
+        for bad_event in [event, self.judgment("one", status="no_action"), reviewed, 999]:
+            with self.subTest(bad_event=bad_event), self.assertRaisesRegex(ValueError, "matching|identity"):
                 self.count("one", event=bad_event)
         self.assertEqual(self.rows(), [])
+
+    def test_review_source_counts_when_a_human_applied_intent_carries_the_identity(self):
+        reviewed = self.judgment("one", status="review")
+        self.intent(reviewed, "one")
+        self.assertEqual(self.count("one", event=reviewed), ViolationCount(1, 10))
+        other = self.judgment("two", status="review")
+        self.intent(other, "two", rule="other-rule")
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.count("two", event=other)
 
     def test_bound_rule_and_sender_must_match_the_judgment(self):
         event = self.judgment("one")

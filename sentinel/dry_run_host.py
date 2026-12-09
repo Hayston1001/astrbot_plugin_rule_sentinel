@@ -164,12 +164,14 @@ class DryRunHost:
             self._close_task = asyncio.create_task(self._close_resources())
         await asyncio.shield(self._close_task)
 
-    def _start_mute(self, intent_id, mode, *, required_action=None):
+    def _start_mute(self, intent_id, mode, *, required_action=None, retry=False):
         if self.closed or self.mute_executor is None:
             raise RuntimeError("mute executor unavailable")
         options = {"mode": mode}
         if required_action is not None:
             options["required_action"] = required_action
+        if retry:
+            options["retry"] = True
         task = asyncio.create_task(self.mute_executor.execute(intent_id, **options))
         self._mute_tasks.add(task)
         def done(completed):
@@ -210,6 +212,19 @@ class DryRunHost:
     async def confirm_single_mute(self, intent_id):
         """Confirm only this mute; do not dispatch other actions in its plan."""
         return await asyncio.shield(self._start_mute(intent_id, "confirm", required_action="mute"))
+
+    async def retry_action(self, intent_id):
+        """Re-execute one unresolved action after a human checked the real state.
+
+        The original intent is claimed again with its own mode and parameters;
+        no other action is touched and an unknown result is never retried.
+        """
+        if self.closed or self.mute_executor is None:
+            raise RuntimeError("mute executor unavailable")
+        intent = await run_sync_safely(self.mute_executor.store.retry_intent, intent_id)
+        if intent is None:
+            return "not_claimed"
+        return await asyncio.shield(self._start_mute(intent_id, intent["mode"], retry=True))
 
     async def confirm_rule_actions(self, *, platform_id, group_id, message_id, rule_id):
         """Confirm one rule's pending actions for one message, in action order.
