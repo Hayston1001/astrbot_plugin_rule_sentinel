@@ -245,6 +245,20 @@ class SettingsStoreTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                     store.save({**migrated, "notification_targets": invalid})
 
+    def test_chat_detail_migration_preserves_partial_disclosure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "state.sqlite", Path(directory) / "backup")
+            previous = store.load_or_migrate({})
+            previous["chat_query_items"] = ["mute", "mute_target", "message_time", "excerpt"]
+            previous["group_overrides"] = {"p/g": {"chat_query_inherit": False,
+                                                    "chat_query_items": ["reply", "reason", "excerpt"]}}
+            with closing(sqlite3.connect(store.path)) as db, db:
+                db.execute("UPDATE dashboard_settings SET payload=? WHERE id=1", (json.dumps(previous),))
+            migrated = store.load_or_migrate({})
+            self.assertEqual(migrated["chat_query_items"], ["mute", "mute_target"])
+            self.assertEqual(migrated["group_overrides"]["p/g"]["chat_query_items"], ["reply", "reason"])
+            self.assertEqual(store.load_or_migrate({}), migrated)
+
     def test_retired_chat_switch_migration_preserves_effective_disclosure(self):
         with tempfile.TemporaryDirectory() as directory:
             store = SettingsStore(Path(directory) / "state.sqlite", Path(directory) / "backup")

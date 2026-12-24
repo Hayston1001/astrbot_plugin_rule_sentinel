@@ -139,11 +139,10 @@
                     <p id="group-chat-source" class="field-help" aria-live="polite"></p>
                     <div class="group-chat-options">
                       <label><input id="group-chat-query-status" type="checkbox"><span>运行状态<small>本群是否在监控, 以及是否允许执行动作.</small></span></label>
-                      <label><input id="group-chat-query-rules" type="checkbox"><span>已启用规则<small>公开本群当前启用的规则正文.</small></span></label>
-                      <label><input id="group-chat-query-mute" type="checkbox"><span>禁言结果<small>最近的禁言状态和最后一次成功记录, 不代表当前仍被禁言.</small></span></label>
-                      <label class="group-chat-dependent"><input id="group-chat-query-mute-target" type="checkbox"><span>同时公开禁言对象<small>仅在允许查询禁言结果时可选. 只显示随原文保留的昵称.</small></span></label>
-                      <label><input id="group-chat-query-recall" type="checkbox"><span>撤回结果<small>最近一条撤回记录的状态, 不含消息正文.</small></span></label>
-                      <label><input id="group-chat-query-reply" type="checkbox"><span>规则发言结果<small>最近一条规则发言记录的状态, 不含发言正文.</small></span></label>
+                      <label><input id="group-chat-query-rules" type="checkbox"><span>群规则<small>本群当前启用的规则正文.</small></span></label>
+                      <label><input id="group-chat-query-actions" type="checkbox"><span>动作记录<small>禁言, 撤回和规则发言的最近结果及触发消息时间.</small><small id="group-chat-partial" hidden></small></span></label>
+                      <label class="group-chat-dependent"><input id="group-chat-query-reason" type="checkbox"><span>处理原因<small>命中的规则名称和当时记录的理由. 历史理由可能包含原文.</small></span></label>
+                      <label class="group-chat-dependent"><input id="group-chat-query-target" type="checkbox"><span>处理对象<small>动作成功后, 可查询触发消息发送者当时的昵称, 仅限原文保留期内.</small><small id="group-chat-mute-only" hidden>当前仅公开禁言对象. 勾选后适用于所有公开的动作.</small></span></label>
                     </div>
                   </section>
                   <section class="config-subsection"><h4>规则动作</h4>
@@ -243,11 +242,10 @@
                   <p class="field-help">勾选机器人可以公开回答的内容. 使用全局配置的群共用这份清单, 回复全群可见.</p>
                   <div class="group-chat-options" role="group" aria-label="机器人可回答的内容">
                     <label><input id="global-chat-query-status" type="checkbox"><span>运行状态<small>本群是否在监控, 以及是否允许执行动作.</small></span></label>
-                    <label><input id="global-chat-query-rules" type="checkbox"><span>已启用规则<small>公开本群当前启用的规则正文.</small></span></label>
-                    <label><input id="global-chat-query-mute" type="checkbox"><span>禁言结果<small>最近的禁言状态和最后一次成功记录, 不代表当前仍被禁言.</small></span></label>
-                    <label class="group-chat-dependent"><input id="global-chat-query-mute-target" type="checkbox"><span>同时公开禁言对象<small>仅在允许查询禁言结果时可选. 只显示随原文保留的昵称.</small></span></label>
-                    <label><input id="global-chat-query-recall" type="checkbox"><span>撤回结果<small>最近一条撤回记录的状态, 不含消息正文.</small></span></label>
-                    <label><input id="global-chat-query-reply" type="checkbox"><span>规则发言结果<small>最近一条规则发言记录的状态, 不含发言正文.</small></span></label>
+                    <label><input id="global-chat-query-rules" type="checkbox"><span>群规则<small>本群当前启用的规则正文.</small></span></label>
+                    <label><input id="global-chat-query-actions" type="checkbox"><span>动作记录<small>禁言, 撤回和规则发言的最近结果及触发消息时间.</small><small id="global-chat-partial" hidden></small></span></label>
+                    <label class="group-chat-dependent"><input id="global-chat-query-reason" type="checkbox"><span>处理原因<small>命中的规则名称和当时记录的理由. 历史理由可能包含原文.</small></span></label>
+                    <label class="group-chat-dependent"><input id="global-chat-query-target" type="checkbox"><span>处理对象<small>动作成功后, 可查询触发消息发送者当时的昵称, 仅限原文保留期内.</small><small id="global-chat-mute-only" hidden>当前仅公开禁言对象. 勾选后适用于所有公开的动作.</small></span></label>
                   </div>
                   <p class="field-help">全部取消后, 使用全局配置的群不提供群规守卫问答.</p>
                 </div>

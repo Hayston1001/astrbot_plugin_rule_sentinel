@@ -6,7 +6,7 @@ const settings = {
   default_execution_mode: "record", default_action_mode: "auto", message_retention_days: 30, audit_retention_days: 90, diagnostic_capture: false,
   reply_quote: true, reply_mention_sender: false,
   llm_reason_language: "", llm_no_action_reason_enabled: true, context_messages: 0, group_overrides: {},
-  chat_query_items: ["status", "mute", "recall", "reply"],
+  chat_query_items: location.search.includes("partial-chat") ? ["mute", "mute_target"] : ["status", "mute", "recall", "reply"],
   protected_target_policy: "exempt", protected_target_template: "hello {rule_id}", protected_target_quote: false,
   quick_start_completed: sessionStorage.getItem(`fixture-${scenario}`) === "true", max_duration_seconds: 2592000,
   model_concurrency: 20, model_timeout_seconds: 35, global_rate_per_minute: 100,

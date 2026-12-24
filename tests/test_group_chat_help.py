@@ -113,6 +113,69 @@ class ChatHelpTests(unittest.TestCase):
         self.store.save(self.config)
         self.assertEqual(self.query("mute")["latest_successful_mute"]["target"], "unavailable")
 
+    def test_action_details_are_independent_and_match_the_successful_rule(self):
+        self.insert_action("succeeded", 5, action="recall")
+        self.insert_action("failed", 1, action="recall")
+        self.insert_action("succeeded", 0, action="mute")
+        detail = {"proposals": [
+            {"rule_id": "other", "rule_version": 1, "target_sender_id": "SECRET_ID", "reason": "WRONG"},
+            {"rule_id": "r", "rule_version": 1, "target_sender_id": "SECRET_ID", "reason": "Repeated ads"},
+        ]}
+        with closing(self.queue._connect()) as db, db:
+            db.execute("""INSERT INTO dry_run_events (id, platform_id, group_id, message_id, status, detail)
+                        VALUES (1, 'p', 'g', 'm-5-succeeded', 'proposed', ?)""", (json.dumps(detail),))
+            db.execute("UPDATE execution_intents SET message_time=created_at WHERE source_event_id=1")
+            db.execute("UPDATE message_contents SET content=? WHERE message_id='m-5-succeeded'", ("ad " * 80,))
+        self.assertNotIn("Repeated ads", json.dumps(self.query("recall")))
+        self.config["chat_query_items"] = ["recall", "reason"]
+        result = self.query("actions")
+        self.assertIsNone(result["latest"]["decision_reason"])
+        success = result["latest_successful"]
+        self.assertEqual(success["decision_reason"], "Repeated ads")
+        self.assertTrue(success["message_time"])
+        self.config["chat_query_items"] = ["recall"]
+        timed = self.query("actions")["latest_successful"]
+        self.assertTrue(timed["message_time"])
+        self.assertNotIn("decision_reason", timed)
+        self.assertNotIn("message_excerpt", timed)
+        self.assertNotIn("rule_label", timed)
+        self.assertEqual(success["rule_label"], "r")
+        for hidden in ("WRONG", "SECRET_ID", "SECRET_CONTENT", "ad ad"):
+            self.assertNotIn(hidden, json.dumps(result))
+
+    def test_target_is_success_only_across_actions_and_preserves_legacy_scope(self):
+        self.insert_action("succeeded", 5, action="recall")
+        self.insert_action("succeeded", 4, action="reply")
+        self.insert_action("failed", 1, action="reply")
+        self.config["chat_query_items"] = ["mute", "recall", "reply", "mute_target"]
+        self.assertNotIn("测试昵称", json.dumps(self.query("actions"), ensure_ascii=False))
+        self.config["chat_query_items"] = ["mute", "recall", "reply", "target", "reason", "rules"]
+        for topic in ("recall", "reply", "actions"):
+            result = self.query(topic)
+            self.assertEqual(result["latest_successful"]["target_display_name_at_message"], "测试昵称")
+            self.assertNotIn("SECRET_CONTENT", json.dumps(result))
+        self.assertNotIn("target_display_name_at_message", self.query("reply")["latest"])
+        self.config["message_retention_days"] = 0
+        self.store.save(self.config)
+        self.assertEqual(self.query("recall")["latest_successful"]["target"], "unavailable")
+
+    def test_manual_review_never_reuses_model_reason(self):
+        self.insert_action("succeeded", 1, action="reply")
+        self.config["chat_query_items"] = ["reply", "reason", "rules"]
+        with closing(self.queue._connect()) as db, db:
+            db.execute("UPDATE execution_intents SET mode_reason='review', rule_id='active'")
+        result = self.query("reply")["latest_successful"]
+        self.assertTrue(result["manual_review"])
+        self.assertEqual(result["rule_label"], "active")
+        self.assertEqual(result["rule_text"], "description of active")
+        self.assertNotIn("decision_reason", result)
+        self.config["chat_query_items"] = ["reply", "reason"]
+        result = self.query("reply")["latest_successful"]
+        self.assertNotIn("rule_text", result)
+        self.assertIsNone(result["message_time"])
+        self.assertTrue(result["message_stored_at"])
+        self.assertNotIn("message_excerpt", result)
+
     def test_actions_have_no_time_cutoff_but_nicknames_respect_retention(self):
         self.config["chat_query_items"] = ["mute", "mute_target", "recall", "reply"]
         until = self.insert_action("succeeded", 31 * 1440)
@@ -149,7 +212,8 @@ class ChatHelpTests(unittest.TestCase):
         self.assertEqual(self.query("recall")["latest"]["result"], "succeeded")
         overrides["chat_query_items"] = []
         self.assertEqual(self.query("actions"), {"status": "not_public"})
-        for invalid in (["mute_target"], ["status", "status"], ["actions"], [3], "status"):
+        for invalid in (["message_time"], ["reason"], ["target"], ["excerpt", "recall"], ["mute_target"],
+                        ["status", "status"], ["actions"], [3], "status"):
             overrides["chat_query_items"] = invalid
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 validate_settings(self.config)
@@ -211,6 +275,12 @@ class RequestToolTests(unittest.IsolatedAsyncioTestCase):
             attach_group_tool(req, event, event_scope(event), lookup, tool_type=tool_type, tool_set_type=tool_set_type)
         self.assertEqual(old.tools, [])
         self.assertEqual(len(req.func_tool.tools), 1)
+        self.assertIn("不得引用原文", req.system_prompt)
+        self.assertIn("不提供触发消息原文", req.system_prompt)
+        self.assertIn("本群事实必须先调用", req.system_prompt)
+        self.assertIn("未公开: 群规则正文, 处理原因, 处理对象", req.system_prompt)
+        self.assertIn("不接受问题中未经核实的前提", req.system_prompt)
+        self.assertEqual(req.system_prompt.count("本轮可查:"), 1)
         tool = req.func_tool.get_tool(TOOL_NAME)
         wrap = lambda event: SimpleNamespace(context=SimpleNamespace(event=event))
         self.assertEqual(json.loads(await tool.call(wrap(event), topic="status")), {"status": "ok"})
@@ -224,6 +294,15 @@ class RequestToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_scope_is_bound_to_request(self):
         await self.check_tool(FakeTool, FakeToolSet)
+
+    async def test_prompt_preserves_legacy_target_limits_per_request(self):
+        event = group_event()
+        for target, expected in (("mute_target", "禁言对象. 未公开: 运行状态, 群规则正文, 其他动作的处理对象"),
+                                 ("target", "已公开动作的处理对象. 未公开: 运行状态, 群规则正文.")):
+            req = SimpleNamespace(func_tool=None, system_prompt="original")
+            attach_group_tool(req, event, event_scope(event), None, items=["mute", "reply", "recall", "reason", target],
+                              tool_type=FakeTool, tool_set_type=FakeToolSet)
+            self.assertIn("本轮可查: 禁言记录, 撤回记录, 规则发言记录, 处理原因, " + expected, req.system_prompt)
 
     async def test_advertised_topics_follow_group_settings(self):
         async def lookup(scope, topic):

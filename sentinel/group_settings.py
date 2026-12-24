@@ -8,7 +8,8 @@ from .chat_context import validate_context_messages
 
 
 CHAT_ACTIONS = ("mute", "recall", "reply")
-CHAT_QUERY_ITEMS = ("status", "rules", *CHAT_ACTIONS, "mute_target")
+# Keep per-action keys for installations that only disclosed a subset.
+CHAT_QUERY_ITEMS = ("status", "rules", *CHAT_ACTIONS, "mute_target", "reason", "target")
 DEFAULT_CHAT_QUERY_ITEMS = ("status", *CHAT_ACTIONS)
 LEGACY_CHAT_FLAGS = ("chat_show_rules", "chat_show_mute_target")
 GROUP_CHAT_ITEM_KEYS = frozenset((*LEGACY_CHAT_FLAGS, "chat_query_items"))
@@ -22,7 +23,9 @@ GROUP_KEYS = GROUP_CHAT_KEYS | {"model", "execution_mode", "protected_policy",
 def validate_chat_query_items(items):
     if (not isinstance(items, list) or len(items) > len(CHAT_QUERY_ITEMS)
             or any(not isinstance(item, str) or item not in CHAT_QUERY_ITEMS for item in items)
-            or len(set(items)) != len(items) or ("mute_target" in items and "mute" not in items)):
+            or len(set(items)) != len(items) or ("mute_target" in items and "mute" not in items)
+            or (("reason" in items or "target" in items) and not set(items).intersection(CHAT_ACTIONS))
+            or ("target" in items and "mute_target" in items)):
         raise ValueError("invalid chat query items")
     return tuple(item for item in CHAT_QUERY_ITEMS if item in items)
 

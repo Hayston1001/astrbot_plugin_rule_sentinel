@@ -3533,9 +3533,12 @@ const booleanSettings = new Set(["action_execution_enabled", "protected_target_q
 const byteSettings = new Set(["image_max_bytes_per_image", "image_max_total_bytes"]);
 const MIB = 1048576;
 let modelChoiceEdited = false;
-const chatQueryKeys = ["status", "rules", "mute", "mute_target", "recall", "reply"];
+const chatActionKeys = ["mute", "recall", "reply"];
+const partialChatActions = {global: [], group: []};
+const chatDetailKeys = ["reason", "target"];
+const chatQueryKeys = ["status", "rules", "actions", ...chatDetailKeys];
 const chatQueryField = (scope, item) => el(`${scope}-chat-query-${item.replace("_", "-")}`);
-const defaultGroupChatItems = ["status", "mute", "recall", "reply"];
+const defaultGroupChatItems = ["status", ...chatActionKeys];
 const groupDraftFields = ["group-model-backend", "group-model", "group-execution", "group-reason-language-mode", "group-reason-language",
   "group-context-mode", "group-context-messages",
   "group-protected-policy", "group-protected-quote", "group-protected-template",
@@ -3679,16 +3682,26 @@ function updateRuleSaveState() {
   paintSaveState(el("rule-save-state"), {dirty, invalid: issues.size});
 }
 function readChatQueryItems(scope) {
-  return chatQueryKeys.filter(item => chatQueryField(scope, item).checked);
+  return chatQueryKeys.flatMap(item => {
+    const field = chatQueryField(scope, item);
+    if (field.indeterminate) return item === "actions" ? partialChatActions[scope] : ["mute_target"];
+    if (!field.checked) return [];
+    return item === "actions" ? chatActionKeys : [item];
+  });
 }
 function sameChatQueryItems(first, second) {
   return first.length === second.length && first.every(item => second.includes(item));
 }
 function updateChatQueryDependency(scope, readOnly = false) {
-  const mute = chatQueryField(scope, "mute").checked;
-  const target = chatQueryField(scope, "mute_target");
-  target.disabled = readOnly || !mute;
-  if (!mute) target.checked = false;
+  const actions = chatQueryField(scope, "actions");
+  const hasAction = actions.checked || actions.indeterminate;
+  for (const item of chatDetailKeys) {
+    const input = chatQueryField(scope, item);
+    input.disabled = readOnly || !hasAction;
+    if (!hasAction) input.checked = input.indeterminate = false;
+  }
+  el(`${scope}-chat-partial`).hidden = !actions.indeterminate;
+  el(`${scope}-chat-mute-only`).hidden = !chatQueryField(scope, "target").indeterminate;
 }
 function showChatQueryItems(scope, items, readOnly = false) {
   for (const item of chatQueryKeys) {
@@ -3696,6 +3709,14 @@ function showChatQueryItems(scope, items, readOnly = false) {
     input.checked = items.includes(item);
     input.disabled = readOnly;
   }
+  const enabled = chatActionKeys.filter(key => items.includes(key));
+  const actions = chatQueryField(scope, "actions");
+  actions.checked = enabled.length === chatActionKeys.length;
+  actions.indeterminate = enabled.length > 0 && !actions.checked;
+  partialChatActions[scope] = enabled;
+  const names = {mute: "禁言", recall: "撤回", reply: "规则发言"};
+  el(`${scope}-chat-partial`).textContent = `当前仅公开${enabled.map(key => names[key]).join(", ")}. 勾选后公开全部动作.`;
+  chatQueryField(scope, "target").indeterminate = items.includes("mute_target");
   updateChatQueryDependency(scope, readOnly);
 }
 function savedGroupChatItems(scope) {
@@ -4582,7 +4603,9 @@ el("group-chat-open-global").addEventListener("click", () => {
   if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(reveal);
   else reveal();
 });
-chatQueryField("global", "mute").addEventListener("change", () => updateChatQueryDependency("global"));
+for (const item of ["actions", "target"]) {
+  chatQueryField("global", item).addEventListener("change", () => updateChatQueryDependency("global"));
+}
 el("group-settings-save").addEventListener("click", async () => {
   const scope = group();
   const button = el("group-settings-save");

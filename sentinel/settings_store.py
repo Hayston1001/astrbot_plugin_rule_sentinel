@@ -151,6 +151,19 @@ class SettingsStore:
         self.backup_path = Path(backup_path)
 
     @staticmethod
+    def _remove_chat_details(config):
+        """Time is part of action records; excerpts are no longer available."""
+        changed = False
+        groups = config.get("group_overrides")
+        for scope in [config, *(groups.values() if isinstance(groups, dict) else ())]:
+            items = scope.get("chat_query_items") if isinstance(scope, dict) else None
+            if isinstance(items, list) and ("message_time" in items or "excerpt" in items):
+                scope["chat_query_items"] = [item for item in items if item not in ("message_time", "excerpt")]
+                validate_chat_query_items(scope["chat_query_items"])
+                changed = True
+        return changed
+
+    @staticmethod
     def _remove_retired_selection(config):
         """Drop the retired model-selection strategy, global and per group."""
         changed = config.pop("rule_selection_strategy", None) is not None
@@ -283,6 +296,7 @@ class SettingsStore:
                     self._retire_disabled_work(db)
                 self._remove_retired_backend(db, config)
                 self._remove_retired_selection(config)
+                self._remove_chat_details(config)
                 payload = json.dumps(config, ensure_ascii=False, allow_nan=False)
                 db.execute("INSERT INTO dashboard_settings(id, payload) VALUES (1, ?)", (payload,))
             else:
@@ -306,6 +320,7 @@ class SettingsStore:
                                     del group["chat_query_inherit"]
                 retired = self._remove_retired_backend(db, config)
                 retired = self._remove_retired_selection(config) or retired
+                retired = self._remove_chat_details(config) or retired
                 migrated_notifications = self._migrate_notification_targets(config)
                 missing = set(DEFAULTS) - set(config)
                 if set(config) - set(DEFAULTS) or missing - set(MIGRATED_DEFAULTS):

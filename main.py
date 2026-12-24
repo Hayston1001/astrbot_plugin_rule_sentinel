@@ -335,7 +335,7 @@ class RuleSentinel(Star):
             if result.message is not None:
                 from dataclasses import replace
                 nickname = (display_name(getattr(getattr(obj, "sender", None), "nickname", None), result.message.sender_id)
-                             if "mute_target" in effective_chat_query_items(self.config, *key) else None)
+                             if {"target", "mute_target"}.intersection(effective_chat_query_items(self.config, *key)) else None)
                 result_message = replace(result.message, text=strip_wake_prefix(event, self.context, result.message.text, At),
                                          sender_display_name=nickname)
                 if len(result_message.text) > MAX_MESSAGE_CHARS or len(result.message.text) > MAX_MESSAGE_CHARS:
