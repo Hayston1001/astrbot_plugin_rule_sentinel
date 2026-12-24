@@ -992,6 +992,7 @@ class MainManagementTests(unittest.IsolatedAsyncioTestCase):
             await self.plugin.provide_group_chat_info(event, req)
             return req.func_tool.get_tool("rule_sentinel_group_info") if req.func_tool else None
 
+        self.plugin.config["monitoring_groups"] = ["p/g", "other/g", "p/other", "p/local"]
         with patch.dict(sys.modules, {"astrbot.core.agent.tool": sdk}), \
                 patch.object(self.plugin, "_stop_monitoring", new=AsyncMock()) as stop, \
                 patch.object(self.plugin, "_start_monitoring", new=AsyncMock()) as start:
@@ -1015,6 +1016,39 @@ class MainManagementTests(unittest.IsolatedAsyncioTestCase):
             stop.assert_not_awaited()
             start.assert_not_awaited()
         self.assertEqual((await self.plugin.get_settings())["data"]["chat_query_items"], [])
+
+    async def test_chat_tool_requires_group_monitoring(self):
+        from test_group_chat_help import FakeTool, FakeToolSet, group_event
+
+        sdk = types.SimpleNamespace(FunctionTool=FakeTool, ToolSet=FakeToolSet)
+
+        async def attach(event):
+            req = types.SimpleNamespace(func_tool=None, system_prompt="original")
+            await self.plugin.provide_group_chat_info(event, req)
+            return req
+
+        with patch.dict(sys.modules, {"astrbot.core.agent.tool": sdk}), \
+                patch.object(self.plugin, "_stop_monitoring", new=AsyncMock()), \
+                patch.object(self.plugin, "_start_monitoring", new=AsyncMock()):
+            req = await attach(group_event())
+            self.assertIsNone(req.func_tool)
+            self.assertEqual(req.system_prompt, "original")
+            await self.plugin._change_settings({"monitoring_groups": ["p/g"]})
+            req = await attach(group_event())
+            self.assertIsNotNone(req.func_tool.get_tool("rule_sentinel_group_info"))
+            self.assertIn("群规守卫", req.system_prompt)
+            for foreign in (group_event(platform="other"), group_event(group="other")):
+                req = await attach(foreign)
+                self.assertIsNone(req.func_tool)
+                self.assertEqual(req.system_prompt, "original")
+            await self.plugin._change_settings({"monitoring_mode": "blocklist"})
+            req = await attach(group_event())
+            self.assertIsNone(req.func_tool)
+            self.assertIsNotNone((await attach(group_event(group="other"))).func_tool.get_tool("rule_sentinel_group_info"))
+            await self.plugin._change_settings({"monitoring_mode": "allowlist"})
+            self.plugin.config["monitoring_mode"] = "invalid"
+            req = await attach(group_event())
+            self.assertIsNone(req.func_tool)
 
     async def test_chat_query_lock_preserves_local_settings_and_rejects_api_edits(self):
         self.raw_body = b'{"chat_query_items":["rules"]}'

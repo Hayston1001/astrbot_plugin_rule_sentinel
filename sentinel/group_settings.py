@@ -49,6 +49,17 @@ def effective_chat_query_items(config, platform_id, group_id):
     return validate_chat_query_items(config.get("chat_query_items", list(DEFAULT_CHAT_QUERY_ITEMS)))
 
 
+def group_monitored(config, platform_id, group_id):
+    """Mirror the dashboard monitoring switch; invalid settings fail closed."""
+    mode = config.get("monitoring_mode", "allowlist")
+    entries = config.get("monitoring_groups", [])
+    if (mode not in ("allowlist", "blocklist") or not isinstance(entries, list)
+            or any(not isinstance(entry, str) for entry in entries)):
+        raise ValueError("invalid monitoring settings")
+    listed = f"{platform_id}/{group_id}" in entries
+    return listed if mode == "allowlist" else not listed
+
+
 def chat_query_inherits(group):
     value = group.get("chat_query_inherit", True)
     if type(value) is not bool:

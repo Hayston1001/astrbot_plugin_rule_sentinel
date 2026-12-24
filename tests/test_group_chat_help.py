@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from sentinel.dry_run_queue import DryRunQueue
 from sentinel.group_chat_help import TOOL_NAME, attach_group_tool, display_name, event_scope, group_info
-from sentinel.group_settings import decision_fingerprint
+from sentinel.group_settings import decision_fingerprint, group_monitored
 from sentinel.rule_store import RuleStore
 from sentinel.settings_store import DEFAULTS, SettingsStore, validate_settings
 
@@ -46,6 +46,17 @@ class ChatHelpTests(unittest.TestCase):
     def query(self, topic, scope=("p", "g")):
         return group_info(rules=self.rules, queue=self.queue, config=self.config, scope=scope,
                           running=True, platform_ready=True, topic=topic, now=self.now)
+
+    def test_monitoring_switch_follows_policy_mode(self):
+        self.assertTrue(group_monitored(self.config, "p", "g"))
+        self.assertFalse(group_monitored(self.config, "other", "g"))
+        self.config["monitoring_mode"] = "blocklist"
+        self.assertFalse(group_monitored(self.config, "p", "g"))
+        self.assertTrue(group_monitored(self.config, "other", "g"))
+        for invalid in ({"monitoring_mode": "invalid"}, {"monitoring_groups": "p/g"},
+                        {"monitoring_groups": ["p/g", 3]}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                group_monitored({**self.config, **invalid}, "p", "g")
 
     def test_status_and_opt_in_rule_text(self):
         self.assertTrue(self.query("status")["monitoring"])

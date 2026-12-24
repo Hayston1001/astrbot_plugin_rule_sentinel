@@ -22,7 +22,9 @@ from .sentinel.event_intake import Skip
 from .sentinel.event_stream import EventHub
 from .sentinel.group_discovery import discover_groups
 from .sentinel.group_chat_help import attach_group_tool, display_name, event_scope, group_info
-from .sentinel.group_settings import GROUP_CHAT_KEYS, effective_chat_query_items, merge_group_chat_settings
+from .sentinel.group_settings import (
+    GROUP_CHAT_KEYS, effective_chat_query_items, group_monitored, merge_group_chat_settings,
+)
 from .sentinel.management_service import ManagementService
 from .sentinel.plugin_settings import decision_model_unconfigured, read_settings
 from .sentinel.provider_capabilities import declared_modalities, image_capability, tool_capability
@@ -241,6 +243,8 @@ class RuleSentinel(Star):
         if scope is None or self._closing or self.management is None:
             return
         try:
+            if not group_monitored(self.config, *scope):
+                return
             items = effective_chat_query_items(self.config, *scope)
         except (AttributeError, TypeError, ValueError):
             return

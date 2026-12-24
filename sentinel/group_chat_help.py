@@ -6,7 +6,8 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from .group_settings import (
-    CHAT_ACTIONS, DEFAULT_CHAT_QUERY_ITEMS, effective_chat_query_items, resolve_group_settings, validate_group_key,
+    CHAT_ACTIONS, DEFAULT_CHAT_QUERY_ITEMS, effective_chat_query_items, group_monitored,
+    resolve_group_settings, validate_group_key,
 )
 from .message_retention import stored_retention_days
 
@@ -69,8 +70,7 @@ def group_info(*, rules, queue, config, scope, running, platform_ready, topic, n
                     "rules": [{"label": rule.rule_id, "text": rule.text[:500],
                                "shortened": len(rule.text) > 500} for rule in enabled[:10]]}
         settings = resolve_group_settings(config, platform, group)
-        listed = f"{platform}/{group}" in config["monitoring_groups"]
-        monitored = listed if config["monitoring_mode"] == "allowlist" else not listed
+        monitored = group_monitored(config, platform, group)
         executing = config["action_execution_enabled"] is True and settings["execution_mode"] == "execute"
         return {"status": "ok", "plugin": "群规守卫", "enabled_rules": len(enabled),
                 "monitoring": running and monitored and bool(enabled),
