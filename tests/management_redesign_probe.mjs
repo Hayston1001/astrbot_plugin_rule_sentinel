@@ -45,6 +45,9 @@ firstPage[7].detail = JSON.stringify({reason: "消息内容与群规则相符."}
 firstPage[9].detail = JSON.stringify({reason: "non_text_or_unknown"});
 firstPage[10].detail = JSON.stringify({model_latency_ms: 8});
 firstPage[11].detail = JSON.stringify({reason: "消息包含非文本内容或类型无法识别."});
+firstPage[33].detail = JSON.stringify({decision_reason_enabled: false});
+firstPage[47].status = "review";
+firstPage[47].detail = JSON.stringify({review_reason: "uncertain_assessment", decision_reason_enabled: true, reason: "r: 模型不确定是否违规"});
 const longRuleId = "this-rule-identifier-is-extremely-long-and-should-be-truncated";
 firstPage[26].detail = JSON.stringify({proposal: {rule_id: longRuleId, rule_version: 3, action: "mute"}});
 firstPage[26].execution_summary = "partial_failed";
@@ -135,7 +138,7 @@ globalThis.window = {addEventListener() {}, AstrBotPluginView: {
       detail: JSON.stringify({prompt_version: 1, rule_count: 2})};
     if (endpoint === "messages") return noRecords ? [] : params.before_id === undefined ? firstPage : [
       {id: 50, message_id: "next", status: "skipped", detail: "non_text_or_unknown", events: []}];
-    if (endpoint === "summary") return {total_messages: 51, status_counts: {proposed: 25, no_action: 25, skipped: 1},
+    if (endpoint === "summary") return {total_messages: 51, status_counts: {proposed: 25, no_action: 24, review: 1, skipped: 1},
       recent_24h: {messages: 9, proposed: 4, no_action: 5}, latency_p95_ms: 125, truncated: false, limit: 5000};
     throw new Error("unexpected endpoint");
   },
@@ -204,7 +207,7 @@ assert.equal(elements["stat-no-action"].textContent, "5");
 assert.equal(elements["stat-latency"].textContent, "305 ms");
 assert.equal(elements["decision-option-all"].textContent, "全部 (51)");
 assert.equal(elements["execution-option-all"].textContent, "全部 (51)");
-assert.equal(elements["decision-option-no_action"].textContent, "未违反规则 (25)");
+assert.equal(elements["decision-option-no_action"].textContent, "未违反规则 (24)");
 assert.equal(elements["decision-option-skipped"].textContent, "跳过 (1)");
 assert.equal(elements["records-body"].children.length, 100);
 const recordId = (row) => row.attributes["aria-label"].slice("查看消息 ".length, -" 的详情".length);
@@ -286,7 +289,7 @@ assert.equal(section(detail, "消息原文").children[1].textContent, "original 
 assert.deepEqual(requests.findLast((request) => request.endpoint === "message-content"),
   {endpoint: "message-content", params: {platform_id: "p", group_id: "g", message_id: "m0"}});
 assert.match(elements["records-body"].children[2].children[2].textContent, /模型未提供具体理由/);
-assert.match(elements["records-body"].children[6].children[2].textContent, /已关闭理由记录/);
+assert.match(elements["records-body"].children[6].children[2].textContent, /已关闭判定理由记录/);
 for (const index of [1, 3]) {
   assert.equal(elements["records-body"].children[index * 2].children[2].className, "record-reason-fallback");
   assert.equal(section(detailAt(index), "判定理由").children[1].className, "record-detail-value record-reason-fallback");
@@ -297,6 +300,11 @@ for (const index of [5, 7, 9, 11]) {
   assert.equal(section(detailAt(index), "判定理由").children[1].className, "record-detail-value");
 }
 assert.equal(elements["records-body"].children[10].children[2].textContent, "未违反规则, 模型未提供具体理由.");
+assert.equal(elements["records-body"].children[66].children[2].textContent, "未违反规则, 已关闭判定理由记录.");
+assert.equal(elements["records-body"].children[94].children[2].textContent, "r: 模型不确定是否违规");
+assert.notEqual(elements["records-body"].children[94].children[2].className, "record-reason-fallback");
+assert.equal(section(detailAt(47), "判定理由").children[1].textContent, "r: 模型不确定是否违规");
+assert.equal(section(detailAt(47), "判定理由").children[1].className, "record-detail-value");
 assert.equal(elements["records-body"].children[18].children[2].textContent, "non_text_or_unknown");
 assert.equal(elements["records-body"].children[22].children[2].textContent, "消息包含非文本内容或类型无法识别.");
 assert.equal(rawAt(0).children[0].textContent, "查看原始记录");

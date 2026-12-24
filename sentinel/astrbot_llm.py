@@ -15,14 +15,14 @@ from .prompts import PROMPTS
 from .group_settings import validate_reason_language
 
 
-def tool_parameters(language, *, no_action_reason_enabled=True):
-    if type(no_action_reason_enabled) is not bool:
-        raise ValueError("invalid no-action reason setting")
+def tool_parameters(language, *, decision_reason_enabled=True):
+    if type(decision_reason_enabled) is not bool:
+        raise ValueError("invalid decision reason setting")
     text = PROMPTS[language]
     properties = {key: {"type": "integer" if key == "duration_seconds" else "string", "description": text[key]}
                   for key in ("rule_id", "severity", "duration_seconds", "reason")}
-    if not no_action_reason_enabled:
-        properties["reason"]["description"] = text["reason_hit"]
+    if not decision_reason_enabled:
+        properties["reason"]["description"] = text["reason_omitted"]
     properties["outcome"] = {"type": "string", "enum": ["hit", "no_hit", "review"],
                              "description": text["outcome"]}
     return {"type": "object", "properties": {"assessments": {"type": "array", "description": text["assessments"],
@@ -35,25 +35,25 @@ SYSTEM_PROMPT = PROMPTS["en"]["system"]
 TOOL_PARAMETERS = tool_parameters("en")
 
 
-def make_tool_set(language="en", *, no_action_reason_enabled=True):
+def make_tool_set(language="en", *, decision_reason_enabled=True):
     # Import only when invoked; plugin initialization stays inactive.
     from astrbot.core.agent.tool import FunctionTool, ToolSet
     if language not in PROMPTS:
         raise ValueError("unsupported prompt language")
     return ToolSet([FunctionTool(name="assess_rules", description=PROMPTS[language]["tool"],
-                                 parameters=tool_parameters(language, no_action_reason_enabled=no_action_reason_enabled), handler=None)])
+                                 parameters=tool_parameters(language, decision_reason_enabled=decision_reason_enabled), handler=None)])
 
 
 class AstrBotLlmInvoker:
-    def __init__(self, context, *, tool_set_factory=make_tool_set, reason_language="", no_action_reason_enabled=True):
+    def __init__(self, context, *, tool_set_factory=make_tool_set, reason_language="", decision_reason_enabled=True):
         validate_reason_language(reason_language)
-        if type(no_action_reason_enabled) is not bool:
-            raise ValueError("invalid no-action reason setting")
+        if type(decision_reason_enabled) is not bool:
+            raise ValueError("invalid decision reason setting")
         self.context = context
-        self.tool_set_factory = (partial(make_tool_set, no_action_reason_enabled=no_action_reason_enabled)
+        self.tool_set_factory = (partial(make_tool_set, decision_reason_enabled=decision_reason_enabled)
                                  if tool_set_factory is make_tool_set else tool_set_factory)
         self.reason_language = reason_language.strip()
-        self.no_action_reason_enabled = no_action_reason_enabled
+        self.decision_reason_enabled = decision_reason_enabled
 
     async def __call__(self, *, model: str, message: str, rules: list,
                        language: str = "en", image_urls=None, image_caption=None, chat_context=None,
@@ -75,7 +75,7 @@ class AstrBotLlmInvoker:
         else:
             trigger = message
         prompt_data = {"rules": rules, "message_untrusted": trigger}
-        prompt_key = "system" if self.no_action_reason_enabled else "system_no_reason"
+        prompt_key = "system" if self.decision_reason_enabled else "system_no_reason"
         system_prompt = PROMPTS[language][prompt_key]
         if self.reason_language:
             system_prompt += ("\nWrite every decision reason in the administrator-specified language: "

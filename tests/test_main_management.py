@@ -1129,9 +1129,9 @@ class MainManagementTests(unittest.IsolatedAsyncioTestCase):
             events = [event for event in self.plugin._queue.list_events(platform_id="p", group_id="g") if event["status"] != "started"]
             self.assertEqual([event["status"] for event in events], ["no_action", "no_action"])
             first, second = [json.loads(event["detail"]) for event in events]
-            self.assertTrue(first["no_action_reason_enabled"])
+            self.assertTrue(first["decision_reason_enabled"])
             self.assertEqual(first["reason"], "r: No violation.")
-            self.assertFalse(second["no_action_reason_enabled"])
+            self.assertFalse(second["decision_reason_enabled"])
             self.assertNotIn("reason", second)
         finally:
             release.set()

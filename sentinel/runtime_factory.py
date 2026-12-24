@@ -24,12 +24,12 @@ class ReasonConfiguredDecider:
         self.make_decider = make_decider
         self.deciders = {}
 
-    def for_setting(self, enabled):
-        if type(enabled) is not bool:
-            raise ValueError("invalid no-action reason setting")
-        if enabled not in self.deciders:
-            self.deciders[enabled] = self.make_decider(enabled)
-        return self.deciders[enabled]
+    def for_setting(self, decision_reason_enabled):
+        if type(decision_reason_enabled) is not bool:
+            raise ValueError("invalid decision reason setting")
+        if decision_reason_enabled not in self.deciders:
+            self.deciders[decision_reason_enabled] = self.make_decider(decision_reason_enabled)
+        return self.deciders[decision_reason_enabled]
 
     def current(self):
         return self.for_setting(self.config.get("llm_no_action_reason_enabled", True))
@@ -72,10 +72,10 @@ def build_runtime(*, context, config, rules, queue, notify=None, session_gate=No
             language = config.get("llm_reason_language", "") if reason_language is None else reason_language
             def make_llm_decider(enabled):
                 return LlmDecider(rules, AstrBotLlmInvoker(context, reason_language=language,
-                                  no_action_reason_enabled=enabled), model=model,
+                                  decision_reason_enabled=enabled), model=model,
                                   max_duration_seconds=settings.max_duration_seconds, queue=queue,
                                   equal_priority_policy=settings.equal_priority_policy,
-                                  no_action_reason_enabled=enabled, image_enabled=image_enabled,
+                                  decision_reason_enabled=enabled, image_enabled=image_enabled,
                                   image_model=image_model or None, image_mode=image_mode,
                                   caption_prompt=settings.image_caption_prompt,
                                    fetcher=image_fetcher, prefetcher=image_prefetcher,
@@ -97,7 +97,7 @@ def build_runtime(*, context, config, rules, queue, notify=None, session_gate=No
     # configuration until the host reloads and builds a new runtime.
     def settings_match():
         current = read_settings(config)
-        return (replace(current, llm_no_action_reason_enabled=settings.llm_no_action_reason_enabled) == settings
+        return (replace(current, decision_reason_enabled=settings.decision_reason_enabled) == settings
                 and config.get("group_overrides", {}) == group_overrides
                 and config.get("default_execution_mode", "execute") == execution_default
                 and config.get("default_action_mode", "auto") == action_default

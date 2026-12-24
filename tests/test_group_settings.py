@@ -199,20 +199,20 @@ class GroupSettingsTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 validate_settings({**self.config, "llm_reason_language": invalid})
 
-    def test_no_action_reason_switch_changes_decider_without_invalidating_settings(self):
+    def test_decision_reason_switch_changes_decider_without_invalidating_settings(self):
         config = copy.deepcopy(self.config)
         config["llm_no_action_reason_enabled"] = False
         runtime = build_runtime(context=object(), config=config, rules=self.rules, queue=self.queue)
         router = runtime.worker.decide.decide.make_decider("llm", "global-model")
         decider = router.current()
-        self.assertFalse(decider.no_action_reason_enabled)
-        self.assertFalse(decider.invoke.no_action_reason_enabled)
+        self.assertFalse(decider.decision_reason_enabled)
+        self.assertFalse(decider.invoke.decision_reason_enabled)
         self.assertEqual(decision_fingerprint(config, "p1", "g"), decision_fingerprint(self.config, "p1", "g"))
         self.assertTrue(runtime.admission.settings_match())
         config["llm_no_action_reason_enabled"] = True
         self.assertTrue(runtime.admission.settings_match())
-        self.assertTrue(router.current().no_action_reason_enabled)
-        self.assertTrue(router.current().invoke.no_action_reason_enabled)
+        self.assertTrue(router.current().decision_reason_enabled)
+        self.assertTrue(router.current().invoke.decision_reason_enabled)
         config["llm_no_action_reason_enabled"] = False
         self.assertIs(router.current(), decider)
         config["llm_no_action_reason_enabled"] = 1
@@ -268,7 +268,7 @@ class GroupSettingsTests(unittest.TestCase):
         self.assertNotIn("administrator-specified language", calls["message p1 other"])
         self.assertEqual(len(router.deciders), 3)
 
-    def test_disabled_no_action_setting_reaches_every_runtime_route(self):
+    def test_disabled_decision_reason_setting_reaches_every_runtime_route(self):
         config = copy.deepcopy(self.config)
         config["llm_no_action_reason_enabled"] = False
         config["group_overrides"] = {"p2/g": {"model": {"backend": "llm", "model": "local-model"}}}
@@ -296,13 +296,13 @@ class GroupSettingsTests(unittest.TestCase):
         async def run():
             return await asyncio.gather(*(runtime.worker.drain_group(platform, "g") for platform in ("p1", "p2")))
         self.assertEqual(asyncio.run(run()), [1, 1])
-        self.assertIn("omit the reason for no_hit", calls["message p1"])
-        self.assertIn("omit the reason for no_hit", calls["message p2"])
+        self.assertIn("Omit the reason for every rule", calls["message p1"])
+        self.assertIn("Omit the reason for every rule", calls["message p2"])
         for platform in ("p1", "p2"):
             event = self.queue.list_events(platform_id=platform, group_id="g")[-1]
             self.assertEqual(event["status"], "no_action")
             detail = json.loads(event["detail"])
-            self.assertFalse(detail["no_action_reason_enabled"])
+            self.assertFalse(detail["decision_reason_enabled"])
             self.assertNotIn("reason", detail)
             self.assertNotIn("Unrequested reason", event["detail"])
 
@@ -356,18 +356,18 @@ class GroupSettingsTests(unittest.TestCase):
             self.assertEqual(await asyncio.gather(*(runtime.worker.drain_group(platform, "g") for platform in ("p1", "p2"))), [1, 1])
         asyncio.run(run())
         for platform in ("p1", "p2"):
-            self.assertIn("reason for each hit or no_hit", calls[f"message {platform} first"])
-            self.assertIn("omit the reason for no_hit", calls[f"message {platform} second"])
-            self.assertIn("reason for each hit or no_hit", calls[f"message {platform} third"])
+            self.assertIn("Include a concise reason for every outcome", calls[f"message {platform} first"])
+            self.assertIn("Omit the reason for every rule", calls[f"message {platform} second"])
+            self.assertIn("Include a concise reason for every outcome", calls[f"message {platform} third"])
             events = [event for event in self.queue.list_events(platform_id=platform, group_id="g") if event["status"] != "started"]
             self.assertEqual([event["status"] for event in events], ["no_action"] * 3)
             details = [json.loads(event["detail"]) for event in events]
-            self.assertEqual([detail["no_action_reason_enabled"] for detail in details], [True, False, True])
+            self.assertEqual([detail["decision_reason_enabled"] for detail in details], [True, False, True])
             self.assertIn("No violation.", details[0]["reason"])
             self.assertNotIn("reason", details[1])
             self.assertIn("No violation.", details[2]["reason"])
 
-    def test_reason_change_during_violation_preserves_reason_and_confirmable_action(self):
+    def test_reason_change_during_violation_snapshots_reason_and_keeps_action(self):
         config = copy.deepcopy(self.config)
         self.rules.save(platform_id="p1", group_id="g", rule_id="r", expected_version=0,
                         text="No spam", enabled=True, modified_by="admin", execution_mode="confirm", actions=[{
@@ -406,8 +406,12 @@ class GroupSettingsTests(unittest.TestCase):
         asyncio.run(run())
         events = [event for event in self.queue.list_events(platform_id="p1", group_id="g") if event["status"] != "started"]
         self.assertEqual([event["status"] for event in events], ["proposed", "proposed"])
-        for event in events:
-            self.assertEqual(json.loads(event["detail"])["proposal"]["reason"], "Violates the spam rule.")
+        first, second = [json.loads(event["detail"]) for event in events]
+        self.assertTrue(first["decision_reason_enabled"])
+        self.assertEqual(first["proposal"]["reason"], "Violates the spam rule.")
+        self.assertFalse(second["decision_reason_enabled"])
+        self.assertIsNone(second["proposal"]["reason"])
+        self.assertNotIn("Violates the spam rule.", events[1]["detail"])
         with closing(sqlite3.connect(self.path)) as db:
             intents = db.execute("SELECT id, status FROM execution_intents ORDER BY id").fetchall()
         self.assertEqual([status for _, status in intents], ["pending_confirm", "pending_confirm"])
@@ -486,7 +490,7 @@ class GroupSettingsTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM dry_run_events ORDER BY id DESC LIMIT 1").fetchone()[0], "review")
             self.assertEqual(db.execute("SELECT COUNT(*) FROM execution_intents").fetchone()[0], 0)
 
-    def test_no_action_reason_change_preserves_pending_intents(self):
+    def test_decision_reason_change_preserves_pending_intents(self):
         config = copy.deepcopy(self.config)
         config["monitoring_groups"] += ["p3/g", "p4/g", "p5/g", "p6/g"]
         config["group_overrides"] = {"p2/g": {"model": {"backend": "llm", "model": "local-model"}}}
@@ -524,7 +528,7 @@ class GroupSettingsTests(unittest.TestCase):
                              [("p1", "inactive"), ("p2", "inactive"), ("p3", "executing"),
                               ("p4", "inactive"), ("p5", "executing"), ("p6", "inactive")])
 
-    def test_no_action_reason_change_during_decision_preserves_results(self):
+    def test_decision_reason_change_during_decision_preserves_results(self):
         no_action, _ = self.enqueue_proposal("p1", "m")
         proposal, detail = self.enqueue_proposal("p2", "m")
         fingerprints = {platform: decision_fingerprint(self.config, platform, "g") for platform in ("p1", "p2")}

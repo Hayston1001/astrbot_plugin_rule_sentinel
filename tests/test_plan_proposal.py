@@ -39,6 +39,20 @@ class PlanProposalTests(unittest.TestCase):
                                         decision_backend="jev")
         self.assertEqual(result.reason, "invalid_decision_backend")
 
+    def test_reason_recording_can_be_disabled_and_discards_supplied_reason(self):
+        for call in ({"rule_id": "r", "severity": "low"},
+                     {"rule_id": "r", "severity": "low", "reason": "violation"}):
+            with self.subTest(call=call):
+                result = validate_plan_proposal({"violated": True, **call}, sender_id="sender",
+                    rules={"r": self.rule}, max_duration_seconds=300, require_reason=False)
+                self.assertEqual(result.status, "proposed")
+                self.assertIsNone(result.proposal.reason)
+        for invalid in (None, 0, 1, "false"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_plan_proposal({"violated": True, "rule_id": "r", "severity": "low"},
+                    sender_id="sender", rules={"r": self.rule}, max_duration_seconds=300,
+                    require_reason=invalid)
+
 
 if __name__ == "__main__":
     unittest.main()

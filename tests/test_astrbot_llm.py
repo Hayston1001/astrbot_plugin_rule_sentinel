@@ -163,30 +163,30 @@ class InvokerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 AstrBotLlmInvoker(context, reason_language=invalid)
 
-    async def test_disabled_no_action_reason_changes_prompt_and_tool_description(self):
+    async def test_disabled_decision_reason_changes_prompt_and_tool_description(self):
         class Context:
             async def llm_generate(self, **kwargs):
                 self.kwargs = kwargs
         context = Context()
         invoker = AstrBotLlmInvoker(context, tool_set_factory=lambda *_: None, reason_language="Japanese",
-                                    no_action_reason_enabled=False)
+                                    decision_reason_enabled=False)
         for language in ("en", "zh"):
             with self.subTest(language=language):
                 await invoker(model="selected", message="m", rules=[{}], language=language)
                 prompt = context.kwargs["system_prompt"]
                 self.assertTrue(prompt.startswith(PROMPTS[language]["system_no_reason"]))
                 self.assertIn('administrator-specified language: "Japanese"', prompt)
-                schema = tool_parameters(language, no_action_reason_enabled=False)
+                schema = tool_parameters(language, decision_reason_enabled=False)
                 properties = schema["properties"]["assessments"]["items"]["properties"]
-                self.assertEqual(properties["reason"]["description"], PROMPTS[language]["reason_hit"])
-        builtin = AstrBotLlmInvoker(context, no_action_reason_enabled=False)
-        self.assertFalse(builtin.tool_set_factory.keywords["no_action_reason_enabled"])
+                self.assertEqual(properties["reason"]["description"], PROMPTS[language]["reason_omitted"])
+        builtin = AstrBotLlmInvoker(context, decision_reason_enabled=False)
+        self.assertFalse(builtin.tool_set_factory.keywords["decision_reason_enabled"])
         for invalid in (None, 0, 1, "false"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                AstrBotLlmInvoker(context, no_action_reason_enabled=invalid)
+                AstrBotLlmInvoker(context, decision_reason_enabled=invalid)
 
     @unittest.skipUnless(importlib.util.find_spec("astrbot"), "AstrBot is not installed")
-    async def test_real_astrbot_tool_schema_uses_no_action_reason_setting(self):
+    async def test_real_astrbot_tool_schema_uses_decision_reason_setting(self):
         root = Path(__file__).resolve().parents[1]
         code = """
 import asyncio
@@ -198,13 +198,13 @@ class Context:
 async def main():
     context = Context()
     for enabled in (True, False):
-        invoker = AstrBotLlmInvoker(context, no_action_reason_enabled=enabled)
+        invoker = AstrBotLlmInvoker(context, decision_reason_enabled=enabled)
         await invoker(model="selected", message="m", rules=[{"rule_id": "r"}])
         tools = context.kwargs["tools"].openai_schema()
         assert [tool["function"]["name"] for tool in tools] == ["assess_rules"]
         schema = tools[0]["function"]["parameters"]
         props = schema["properties"]["assessments"]["items"]["properties"]
-        assert props["reason"]["description"] == PROMPTS["en"]["reason" if enabled else "reason_hit"]
+        assert props["reason"]["description"] == PROMPTS["en"]["reason" if enabled else "reason_omitted"]
 asyncio.run(main())
 """
         with tempfile.TemporaryDirectory() as directory:

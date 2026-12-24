@@ -57,7 +57,7 @@ def _audit_value(value):
     return {"type": type(value).__name__}
 
 
-def _audit_rejected_call(call, *, max_duration_seconds):
+def _audit_rejected_call(call, *, max_duration_seconds, include_reason=True):
     """Keep the fields that explain why an untrusted model verdict was rejected."""
     if not isinstance(call, dict):
         return {"type": type(call).__name__, "max_duration_seconds": max_duration_seconds}
@@ -74,7 +74,7 @@ def _audit_rejected_call(call, *, max_duration_seconds):
     if "duration_seconds" in call:
         result["duration_seconds"] = _audit_value(call["duration_seconds"])
     reason = call.get("reason")
-    if isinstance(reason, str) and reason.strip():
+    if include_reason and isinstance(reason, str) and reason.strip():
         result["reason"] = reason.strip()[:_AUDIT_REASON_CHARS]
         result["reason_chars"] = len(reason)
     return result
@@ -107,7 +107,7 @@ class LlmDecider:
     """
 
     def __init__(self, rules, invoke, *, model: str, max_duration_seconds: int, queue,
-                 equal_priority_policy: str = "execute_all", no_action_reason_enabled: bool = True, image_enabled: bool = False,
+                 equal_priority_policy: str = "execute_all", decision_reason_enabled: bool = True, image_enabled: bool = False,
                  image_model: str | None = None, image_mode: str = "direct",
                  caption_prompt: str = "", fetcher=None, prefetcher=None, chat_context=None,
                  diagnostic_capture: bool = False,
@@ -124,8 +124,8 @@ class LlmDecider:
                      or not 0 < retry_budget_seconds < float("inf"))):
             raise ValueError("invalid retry budget")
         validate_equal_priority_policy(equal_priority_policy)
-        if type(no_action_reason_enabled) is not bool:
-            raise ValueError("invalid no-action reason setting")
+        if type(decision_reason_enabled) is not bool:
+            raise ValueError("invalid decision reason setting")
         if type(image_enabled) is not bool or image_mode not in ("caption", "direct"):
             raise ValueError("invalid image judging setting")
         if type(diagnostic_capture) is not bool:
@@ -140,7 +140,7 @@ class LlmDecider:
         self.max_duration_seconds = max_duration_seconds
         self.queue = queue
         self.equal_priority_policy = equal_priority_policy
-        self.no_action_reason_enabled = no_action_reason_enabled
+        self.decision_reason_enabled = decision_reason_enabled
         self.image_enabled = image_enabled
         self.image_model = image_model
         self.image_mode = image_mode
@@ -175,10 +175,10 @@ class LlmDecider:
     def _validate_assessments(self, normalized, *, snapshots, sender):
         """Validate every assessment in one model answer.
 
-        Returns (assessments, proposals, non_hit_reasons) or (None, rejection)
+        Returns (assessments, proposals, assessment_reasons) or (None, rejection)
         with rejection a (reason, rejected_call or None) pair.
         """
-        assessments, proposals, non_hit_reasons = [], {}, {}
+        assessments, proposals, assessment_reasons = [], {}, {}
         for assessment in normalized.calls:
             rule_id, outcome = assessment.get("rule_id"), assessment.get("outcome")
             if not isinstance(rule_id, str) or rule_id not in snapshots or outcome not in ("hit", "no_hit", "review"):
@@ -190,19 +190,22 @@ class LlmDecider:
                     reason = assessment["reason"]
                     if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
                         return None, ("invalid_reason", None)
-                    if self.no_action_reason_enabled:
-                        non_hit_reasons[rule_id] = reason.strip()
+                    if self.decision_reason_enabled:
+                        assessment_reasons[rule_id] = reason.strip()
                 assessments.append(RuleAssessment(rule_id, False if outcome == "no_hit" else None))
                 continue
             proposal_call = {**{key: value for key, value in assessment.items() if key != "outcome"},
                              "violated": True}
             validated = validate_plan_proposal(proposal_call, sender_id=sender, rules=snapshots,
-                max_duration_seconds=self.max_duration_seconds, decision_backend="llm")
+                max_duration_seconds=self.max_duration_seconds, decision_backend="llm",
+                require_reason=self.decision_reason_enabled)
             if not validated.proposal:
                 return None, (validated.reason, proposal_call)
             assessments.append(RuleAssessment(rule_id, True))
             proposals[rule_id] = validated.proposal
-        return (assessments, proposals, non_hit_reasons), None
+            if self.decision_reason_enabled and validated.proposal.reason:
+                assessment_reasons[rule_id] = validated.proposal.reason
+        return (assessments, proposals, assessment_reasons), None
 
     async def __call__(self, item):
         rules = await asyncio.to_thread(self.rules.current_for_group, item.platform_id, item.group_id)
@@ -396,7 +399,8 @@ class LlmDecider:
                 detail["validation"] = reason
                 if rejected_call is not None:
                     detail["rejected_call"] = _audit_rejected_call(
-                        rejected_call, max_duration_seconds=self.max_duration_seconds)
+                        rejected_call, max_duration_seconds=self.max_duration_seconds,
+                        include_reason=self.decision_reason_enabled)
                 gate = self._retry_gate(attempt, reason, _RETRYABLE_VALIDATION, request_started, attempt_ms)
                 if gate is None:
                     failures.append(reason)
@@ -405,16 +409,17 @@ class LlmDecider:
                     detail["retry_skipped"] = gate
                 detail = self._generation_detail(detail, attempt, failures + [reason])
                 return Decision("rejected", json.dumps(detail, ensure_ascii=False))
-            assessments, proposals, non_hit_reasons = validated
+            assessments, proposals, assessment_reasons = validated
             selection = select_rules(enabled_priorities={rule.rule_id: rule.priority for rule in enabled},
                                      assessments=assessments, equal_priority_policy=self.equal_priority_policy)
             detail["selection_reason"] = selection.reason
             detail["assessments"] = [{"rule_id": item.rule_id, "violated": item.violated} for item in assessments]
             detail["matched_rules"] = [item.rule_id for item in assessments if item.violated is True]
             detail["equal_priority_policy"] = self.equal_priority_policy
+            detail["decision_reason_enabled"] = self.decision_reason_enabled
             status = "proposed" if selection.status == "selected" else selection.status
-            if status == "no_action" and non_hit_reasons:
-                detail["reason"] = "; ".join(f"{rule_id}: {reason}" for rule_id, reason in non_hit_reasons.items())
+            if status in ("no_action", "review") and assessment_reasons:
+                detail["reason"] = "; ".join(f"{rule_id}: {reason}" for rule_id, reason in assessment_reasons.items())
             if selection.rule_ids:
                 selected = [asdict(proposals[rule_id]) for rule_id in selection.rule_ids]
                 detail["selected_rules"] = list(selection.rule_ids)
@@ -423,8 +428,6 @@ class LlmDecider:
                 detail["peer_tie"] = selection.peer_tie
             elif status == "review":
                 detail["review_reason"] = selection.reason
-            if status == "no_action":
-                detail["no_action_reason_enabled"] = self.no_action_reason_enabled
             if status in ("proposed", "no_action"):
                 current = await snapshot_is_current(self.rules, item, enabled)
                 detail["snapshot_current"] = current

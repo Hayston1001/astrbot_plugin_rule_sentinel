@@ -91,9 +91,9 @@ class FactoryTests(unittest.IsolatedAsyncioTestCase):
         runtime = build_runtime(context=object(), config=config, rules=self.rules, queue=self.queue)
         router = runtime.worker.decide.decide
         enabled = router.current()
-        self.assertTrue(enabled.no_action_reason_enabled)
+        self.assertTrue(enabled.decision_reason_enabled)
         config["llm_no_action_reason_enabled"] = False
         self.assertTrue(runtime.admission.settings_match())
-        self.assertFalse(router.current().no_action_reason_enabled)
+        self.assertFalse(router.current().decision_reason_enabled)
         config["llm_no_action_reason_enabled"] = True
         self.assertIs(router.current(), enabled)

@@ -1016,15 +1016,22 @@ class DryRunQueue:
                 if (latest is not None and latest["status"] == "review" and not db.execute(
                         "SELECT 1 FROM review_closures WHERE target='event' AND ref_id=?", (latest["id"],)).fetchone()):
                     reason = None
+                    model_reason = None
                     try:
                         decoded = json.loads(latest["detail"])
                         if isinstance(decoded, dict):
                             reason = decoded.get("review_reason")
                             reason = reason if isinstance(reason, str) else None
+                            value = decoded.get("reason")
+                            if isinstance(value, str) and value.strip():
+                                model_reason = value.strip()[:2000]
                     except (TypeError, ValueError, RecursionError):
                         reason = latest["detail"][:100] if isinstance(latest["detail"], str) else None
-                    checks.append({"kind": "event", "event_id": latest["id"], "status": "review",
-                                   "review_reason": reason, "created_at": latest["created_at"]})
+                    check = {"kind": "event", "event_id": latest["id"], "status": "review",
+                             "review_reason": reason, "created_at": latest["created_at"]}
+                    if model_reason:
+                        check["reason"] = model_reason
+                    checks.append(check)
                 content = None
                 if days:
                     content_row = db.execute("""SELECT content FROM message_contents

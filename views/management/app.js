@@ -896,6 +896,9 @@ const failureReasonText = {decision_error: "模型判定失败", decision_timeou
   invalid_assessment: "模型返回的规则判定无效", invalid_assessment_fields: "模型返回的规则判定不完整",
   invalid_parameters: "模型返回的数据未通过校验", invalid_severity: "模型返回的严重级别无效",
   invalid_duration: "禁言时长无效或超过上限", unknown_rule: "模型选择的规则不存在",
+  uncertain_assessment: "模型无法确定是否违规, 需要人工复核",
+  incomplete_or_duplicate_assessment: "模型返回的规则判定不完整或重复, 需要人工复核",
+  invalid_rule_identity: "模型返回的规则标识无效, 需要人工复核",
   decision_model_removed: "原判定模型已移除, 需要人工复核",
   rule_snapshot_changed: "判定期间规则已变化", rule_snapshot_changed_at_commit: "判定期间规则已变化"};
 function recordFailureReason(row, detail, decision, actions) {
@@ -1085,13 +1088,21 @@ const contextReviewText = {
   chat_context_unavailable: "这条消息的上下文快照已失效或不可用, 需要人工复核.",
   context_evidence_insufficient: "上下文证据不足, 需要人工复核.",
 };
+function reasonRecordingDisabled(decision) {
+  return decision.decision_reason_enabled === false || decision.no_action_reason_enabled === false;
+}
 function recordReason(row, detail, decision, proposal) {
   const supplied = proposal.reason || decision.reason;
   if (typeof supplied === "string" && supplied.trim()) return {text: supplied, fallback: false};
-  if (row.status === "no_action") return {text: decision.no_action_reason_enabled === false
-    ? "未违反规则, 已关闭理由记录." : "未违反规则, 模型未提供具体理由.", fallback: true};
+  const disabled = reasonRecordingDisabled(decision);
+  if (row.status === "no_action") return {text: disabled
+    ? "未违反规则, 已关闭判定理由记录." : "未违反规则, 模型未提供具体理由.", fallback: true};
+  if (row.status === "proposed" && disabled) return {text: "模型判定命中规则, 已关闭判定理由记录.", fallback: true};
   const value = String(detail.review_reason || decision.review_reason || detail.reason_code || decision.reason_code ||
     decision.validation || (typeof row.detail === "string" && !row.detail.startsWith("{") ? row.detail : ""));
+  if (row.status === "review" && disabled && value === "uncertain_assessment") {
+    return {text: "模型无法确定是否违规, 需要人工复核. 已关闭判定理由记录.", fallback: true};
+  }
   const nonText = row.status === "skipped" && value === "non_text_or_unknown";
   const removedModel = row.status === "review" && value === "decision_model_removed";
   const contextReview = row.status === "review" && Object.hasOwn(contextReviewText, value) ? contextReviewText[value] : "";

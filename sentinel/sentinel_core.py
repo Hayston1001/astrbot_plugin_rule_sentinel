@@ -37,13 +37,16 @@ class PlanProposal:
     decision_backend: str
 
 
-def validate_plan_proposal(call, *, sender_id, rules, max_duration_seconds, decision_backend="llm"):
+def validate_plan_proposal(call, *, sender_id, rules, max_duration_seconds, decision_backend="llm",
+                           require_reason=True):
     """Validate a model verdict without accepting action or target selection."""
     def reject(reason):
         return ValidationResult("rejected", reason)
 
     if decision_backend != "llm":
         return reject("invalid_decision_backend")
+    if type(require_reason) is not bool:
+        raise ValueError("invalid reason requirement")
     if not isinstance(sender_id, str) or not sender_id.strip():
         return reject("invalid_sender")
     if type(max_duration_seconds) is not int or max_duration_seconds <= 0:
@@ -56,14 +59,19 @@ def validate_plan_proposal(call, *, sender_id, rules, max_duration_seconds, deci
         return reject("unknown_rule")
     if rule.enabled is not True or type(rule.version) is not int or rule.version <= 0:
         return reject("invalid_rule")
-    reason = call.get("reason")
     if call.get("violated") is not True:
         return reject("invalid_verdict")
     fields = {"rule_id", "violated"}
-    if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+    if "reason" in call:
+        reason = call.get("reason")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            return reject("invalid_reason")
+        fields.add("reason")
+    elif require_reason:
         return reject("invalid_reason")
-    reason = reason.strip()
-    fields.add("reason")
+    else:
+        reason = None
+    reason = reason.strip() if require_reason else None
     mute = next((item for item in rule.actions if item.get("type") == "mute"), None)
     duration = None
     if mute is not None:

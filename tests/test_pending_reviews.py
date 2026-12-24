@@ -101,7 +101,12 @@ class PendingReviewTests(unittest.TestCase):
         self.assertEqual((result["total_messages"], result["total_checks"]), (1, 1))
         check = result["messages"][0]["checks"][0]
         self.assertEqual((check["kind"], check["event_id"], check["review_reason"]), ("event", newest, "chat_context_unavailable"))
+        self.assertNotIn("reason", check)
         self.assertNotEqual(check["event_id"], old)
+        newest = self.event("b", "review", detail={"review_reason": "uncertain_assessment", "reason": "r: unclear"})
+        checks = {item["message_id"]: item["checks"][0] for item in self.reviews()["messages"]}
+        self.assertEqual(checks["b"]["reason"], "r: unclear")
+        self.assertEqual((checks["b"]["event_id"], checks["b"]["review_reason"]), (newest, "uncertain_assessment"))
 
     def test_message_stays_until_every_item_is_closed(self):
         event = self.event("a", "review")

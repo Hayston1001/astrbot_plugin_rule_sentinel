@@ -23,20 +23,26 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(set(PROMPTS["en"]), set(PROMPTS["zh"]))
         for language, phrase in (("en", "Do not repeat or quote the original message"),
                                  ("zh", "不要复述或引用消息原文")):
-            for key in ("reason", "reason_hit", "system", "system_no_reason"):
+            for key in ("reason", "system", "system_no_reason"):
                 with self.subTest(language=language, key=key):
                     self.assertIn(phrase, PROMPTS[language][key])
 
     def test_prompt_version_and_single_protocol_keys(self):
-        self.assertEqual(PROMPT_VERSION, 3)
+        self.assertEqual(PROMPT_VERSION, 4)
         for language in ("en", "zh"):
             self.assertIn("{reason}", PROMPTS[language]["retry"])
             keys = set(PROMPTS[language])
             self.assertTrue({"system", "system_no_reason", "tool", "assessments", "outcome"} <= keys)
+            self.assertIn("reason_omitted", keys)
+            self.assertNotIn("reason_hit", keys)
             for removed in ("system_priority", "system_priority_no_reason", "system_model",
                             "system_model_no_reason", "tool_priority", "tool_model", "action",
                             "chat_context_review"):
                 self.assertNotIn(removed, keys)
+        self.assertIn("why the result is uncertain", PROMPTS["en"]["system"])
+        self.assertIn("无法确定的原因", PROMPTS["zh"]["system"])
+        self.assertIn("Omit the reason for every rule", PROMPTS["en"]["system_no_reason"])
+        self.assertIn("每种结果都不提供理由", PROMPTS["zh"]["system_no_reason"])
 
     def test_system_prompts_require_one_assessment_call_per_message(self):
         for key in ("system", "system_no_reason"):

@@ -22,7 +22,7 @@ class Settings:
     cooldown_seconds: int
     ingress_capacity: int
     equal_priority_policy: str
-    llm_no_action_reason_enabled: bool
+    decision_reason_enabled: bool
     image_judging_enabled: bool
     image_understanding_mode: str
     image_provider_id: str
@@ -55,7 +55,7 @@ def read_settings(config, *, require_model=True) -> Settings:
     cooldown = config.get("model_cooldown_seconds", 120)
     ingress_capacity = config.get("ingress_capacity", 256)
     equal_priority = config.get("equal_priority_policy", DEFAULT_EQUAL_PRIORITY_POLICY)
-    no_action_reason = config.get("llm_no_action_reason_enabled", True)
+    decision_reason = config.get("llm_no_action_reason_enabled", True)
     image_enabled = config.get("image_judging_enabled", False)
     image_mode = config.get("image_understanding_mode", "direct")
     image_provider = config.get("image_provider_id", "")
@@ -85,8 +85,8 @@ def read_settings(config, *, require_model=True) -> Settings:
     if backend not in ("", "llm"):
         raise ValueError("invalid decision backend")
     validate_equal_priority_policy(equal_priority)
-    if type(no_action_reason) is not bool:
-        raise ValueError("invalid no-action reason setting")
+    if type(decision_reason) is not bool:
+        raise ValueError("invalid decision reason setting")
     if type(image_enabled) is not bool or image_mode not in ("caption", "direct"):
         raise ValueError("invalid image judging setting")
     if not isinstance(image_provider, str) or len(image_provider) > 128:
@@ -114,5 +114,5 @@ def read_settings(config, *, require_model=True) -> Settings:
         raise ValueError("explicit decision model is required")
     return Settings(MonitoringPolicy(mode, frozenset(groups)), capacity, backend,
                     model, duration, concurrency, timeout, global_rate, group_rate, failure_threshold, cooldown, ingress_capacity, equal_priority,
-                    no_action_reason, image_enabled, image_mode, image_provider.strip(), image_caption_prompt,
+                    decision_reason, image_enabled, image_mode, image_provider.strip(), image_caption_prompt,
                     image_max_count, image_max_bytes, image_max_total, image_timeout, diagnostic_capture)

@@ -255,7 +255,7 @@ class LlmDeciderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, "rejected")
         self.assertEqual(audit["response_status"], "invalid_assessment_tool")
         self.assertEqual(audit["detail_version"], 1)
-        self.assertEqual(audit["prompt_version"], 3)
+        self.assertEqual(audit["prompt_version"], 4)
         self.assertRegex(audit["input_hash"], r"^[0-9a-f]{64}$")
         self.assertEqual(audit["protocol"]["tool_names"], ["wrong_tool"])
         self.assertEqual(audit["protocol"]["argument_types"], ["dict"])
@@ -358,33 +358,84 @@ class LlmDeciderTests(unittest.IsolatedAsyncioTestCase):
                 self.queue.enqueue(platform_id="p", group_id="g", message_id=f"next-{index}", capacity=10,
                                    payload={"text": "private message", "sender_id": "u"})
 
-    async def test_disabled_no_action_reasons_are_discarded(self):
+    async def test_disabled_decision_reasons_are_discarded(self):
+        for index, answer in enumerate((no_hit(reason="Unrequested reason"), {"rule_id": "r", "outcome": "no_hit"})):
+            with self.subTest(answer=answer):
+                item = self.queue.claim("p", "g")
+                async def invoke(**kwargs):
+                    return assess(answer)
+                result = await self.decider(invoke, decision_reason_enabled=False)(item)
+                detail = json.loads(result.detail)
+                self.assertEqual(result.status, "no_action")
+                self.assertFalse(detail["decision_reason_enabled"])
+                self.assertNotIn("reason", detail)
+                self.assertNotIn("Unrequested reason", result.detail)
+                self.assertTrue(self.queue.finish(item, status=result.status, detail=result.detail,
+                                                  rule_versions=result.rule_versions))
+                self.queue.enqueue(platform_id="p", group_id="g", message_id=f"next-no-reason-{index}",
+                                   capacity=10, payload={"text": "private message", "sender_id": "u"})
+
+    async def test_disabled_decision_reason_discards_violation_and_allows_missing(self):
+        for index, answer in enumerate((hit(reason="The rule was violated"),
+                                        {"rule_id": "r", "outcome": "hit", "severity": "low"})):
+            with self.subTest(answer=answer):
+                item = self.queue.claim("p", "g")
+                async def invoke(**kwargs):
+                    return assess(answer)
+                result = await self.decider(invoke, decision_reason_enabled=False)(item)
+                detail = json.loads(result.detail)
+                self.assertEqual(result.status, "proposed")
+                self.assertFalse(detail["decision_reason_enabled"])
+                self.assertIsNone(detail["proposal"]["reason"])
+                self.assertNotIn("The rule was violated", result.detail)
+                self.assertEqual(self.queue.finish(item, status=result.status, detail=result.detail,
+                                                   rule_versions=result.rule_versions), True)
+                self.queue.enqueue(platform_id="p", group_id="g", message_id=f"next-hit-no-reason-{index}",
+                                   capacity=10, payload={"text": "private message", "sender_id": "u"})
+
+    async def test_disabled_decision_reason_is_not_kept_in_rejected_suggestion(self):
         item = self.queue.claim("p", "g")
         async def invoke(**kwargs):
-            return assess(no_hit(reason="Unrequested reason"))
-        result = await self.decider(invoke, no_action_reason_enabled=False)(item)
+            return assess(hit(severity="unknown", reason="private rationale"))
+        result = await self.decider(invoke, decision_reason_enabled=False)(item)
         detail = json.loads(result.detail)
-        self.assertEqual(result.status, "no_action")
-        self.assertFalse(detail["no_action_reason_enabled"])
-        self.assertNotIn("reason", detail)
-        self.assertNotIn("Unrequested reason", result.detail)
-        self.assertTrue(self.queue.finish(item, status=result.status, detail=result.detail, rule_versions=result.rule_versions))
+        self.assertEqual(result.status, "rejected")
+        self.assertEqual(detail["validation"], "invalid_severity")
+        self.assertNotIn("reason", detail["rejected_call"])
+        self.assertNotIn("private rationale", result.detail)
 
-    async def test_disabled_no_action_reason_keeps_violation_reason(self):
-        item = self.queue.claim("p", "g")
-        async def invoke(**kwargs):
-            return assess(hit(reason="The rule was violated"))
-        result = await self.decider(invoke, no_action_reason_enabled=False)(item)
-        self.assertEqual(result.status, "proposed")
-        self.assertEqual(json.loads(result.detail)["proposal"]["reason"], "The rule was violated")
-
-    async def test_review_outcome_requires_manual_review(self):
+    async def test_review_outcome_records_model_reason(self):
         async def invoke(**kwargs):
             return assess({"rule_id": "r", "outcome": "review", "reason": "unclear"})
         status, audit = await self.run_worker(invoke)
         self.assertEqual(status, "review")
         self.assertEqual(audit["review_reason"], "uncertain_assessment")
+        self.assertEqual(audit["reason"], "r: unclear")
+        self.assertTrue(audit["decision_reason_enabled"])
         self.assertEqual(audit["assessments"], [{"rule_id": "r", "violated": None}])
+        self.assertNotIn("proposals", audit)
+
+    async def test_disabled_decision_reason_discards_review_reason(self):
+        item = self.queue.claim("p", "g")
+        async def invoke(**kwargs):
+            return assess({"rule_id": "r", "outcome": "review", "reason": "unclear"})
+        result = await self.decider(invoke, decision_reason_enabled=False)(item)
+        detail = json.loads(result.detail)
+        self.assertEqual(result.status, "review")
+        self.assertEqual(detail["review_reason"], "uncertain_assessment")
+        self.assertFalse(detail["decision_reason_enabled"])
+        self.assertNotIn("reason", detail)
+        self.assertNotIn("unclear", result.detail)
+
+    async def test_review_outcome_records_reasons_for_every_rule(self):
+        self.add_rule("r2", priority=10)
+        async def invoke(**kwargs):
+            return assess({"rule_id": "r", "outcome": "review", "reason": "uncertain if spam"},
+                          hit("r2", reason="advertising"))
+        status, audit = await self.run_worker(invoke)
+        self.assertEqual(status, "review")
+        self.assertEqual(audit["review_reason"], "uncertain_assessment")
+        self.assertEqual(audit["reason"], "r: uncertain if spam; r2: advertising")
         self.assertNotIn("proposals", audit)
 
     async def test_single_hit_records_one_proposal_and_defaults(self):

@@ -547,6 +547,9 @@ const checkReasons = {decision_error: "模型判定失败", decision_timeout: "�
   context_length_exceeded: "内容超过模型处理限制", chat_context_unavailable: "上下文快照不可用",
   context_evidence_insufficient: "上下文证据不足", decision_model_removed: "原判定模型已移除",
   invalid_decider_result: "模型判定结果无效", invalid_assessment: "模型返回的规则判定无效",
+  uncertain_assessment: "模型无法确定是否违规, 需要人工复核",
+  incomplete_or_duplicate_assessment: "模型返回的规则判定不完整或重复, 需要人工复核",
+  invalid_rule_identity: "模型返回的规则标识无效, 需要人工复核",
   rule_snapshot_changed: "判定期间规则已变化", rule_snapshot_changed_at_commit: "判定期间规则已变化",
   settings_changed: "判定后设置发生变化"};
 function time(value) {
@@ -559,7 +562,9 @@ function reason(action) {
     const parsed = JSON.parse(action.detail);
     const decision = parsed?.decision && typeof parsed.decision === "object" ? parsed.decision : parsed;
     const value = decision?.proposal?.reason || decision?.reason;
-    return typeof value === "string" && value.trim() ? value : "暂无判定理由.";
+    if (typeof value === "string" && value.trim()) return value;
+    if (decision?.decision_reason_enabled === false || decision?.no_action_reason_enabled === false) return "已关闭判定理由记录.";
+    return "暂无判定理由.";
   } catch { return "暂无判定理由."; }
 }
 function duration(value) {
@@ -1089,6 +1094,9 @@ function renderPending() {
         const text = checkSummary(check);
         item.appendChild(element("strong", "", text.title));
         item.appendChild(element("p", "field-help", text.detail));
+        if (check.kind === "event" && typeof check.reason === "string" && check.reason.trim()) {
+          item.appendChild(element("p", "field-help", `判定理由: ${check.reason}`));
+        }
         if (check.rule_id) item.appendChild(element("p", "field-help", `规则: ${check.rule_id}`));
         const label = `${text.title}, ${name}`;
         if (check.kind === "event" && applying.has(key)) {

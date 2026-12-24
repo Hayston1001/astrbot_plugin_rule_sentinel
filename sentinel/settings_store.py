@@ -15,6 +15,7 @@ from .notifications import validate_notification_targets
 from .plugin_settings import read_settings
 
 
+# The stored key name is historical; it now controls all judgment reasons.
 LIVE_SETTING_KEYS = frozenset({"llm_no_action_reason_enabled", "chat_query_items", *REPLY_DEFAULTS})
 
 DEFAULTS = {

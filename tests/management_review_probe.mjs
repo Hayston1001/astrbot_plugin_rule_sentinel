@@ -78,7 +78,7 @@ function seed() {
     {platform_id: "p", group_id: "g", message_id: "m1", content: "<b>spam</b>", content_truncated: false, cursor: 30, execution_allowed: true,
       actions: [action(11, "mute", "rule"), action(12, "recall", "peer_tie")],
       checks: [{kind: "intent", intent_id: 21, action: "mute", status: "unknown", rule_id: "no-ads", reason_code: null, updated_at: "2025-01-01T00:00:00Z", event_id: null},
-        {kind: "event", event_id: 31, status: "review", review_reason: "chat_context_unavailable", created_at: "2025-01-01T00:00:00Z"}]},
+        {kind: "event", event_id: 31, status: "review", review_reason: "chat_context_unavailable", reason: "模型无法判断上下文", created_at: "2025-01-01T00:00:00Z"}]},
     {platform_id: "p", group_id: "other", message_id: "m2", content: null, content_truncated: false, cursor: 20, execution_allowed: false,
       actions: [action(13, "reply", "rule")], checks: []},
   ];
@@ -237,6 +237,7 @@ assert.match(first.textContent, /确认原因: 规则设置为人工确认/);
 assert.match(first.textContent, /确认原因: 同级规则命中, 统一人工确认/);
 assert.match(first.textContent, /判定需人工复核/);
 assert.match(first.textContent, /上下文快照不可用/);
+assert.match(first.textContent, /判定理由: 模型无法判断上下文/);
 assert.ok(!first.textContent.includes("chat_context_unavailable"));
 assert.match(first.textContent, /消息原文: <b>spam<\/b>/);
 assert.doesNotMatch(first.textContent, /110|倒计时|可撤回时间/);
