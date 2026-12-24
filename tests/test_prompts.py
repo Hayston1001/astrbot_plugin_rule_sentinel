@@ -28,7 +28,10 @@ class PromptTests(unittest.TestCase):
                     self.assertIn(phrase, PROMPTS[language][key])
 
     def test_prompt_version_and_single_protocol_keys(self):
-        self.assertEqual(PROMPT_VERSION, 4)
+        self.assertEqual(PROMPT_VERSION, 5)
+        for language, phrase in (("en", "translated, masked or encoded"), ("zh", "打码或编码")):
+            for key in ("system", "reason"):
+                self.assertIn(phrase, PROMPTS[language][key])
         for language in ("en", "zh"):
             self.assertIn("{reason}", PROMPTS[language]["retry"])
             keys = set(PROMPTS[language])

@@ -64,6 +64,7 @@ class InvokerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.completion_text, "a description")
         self.assertEqual(context.kwargs["chat_provider_id"], "vision")
         self.assertEqual(context.kwargs["prompt"], "describe")
+        self.assertIn("without transcribing", context.kwargs["system_prompt"])
         self.assertEqual(context.kwargs["image_urls"], ["data:image/png;base64,QUJD"])
         self.assertNotIn("tools", context.kwargs)
 
@@ -175,7 +176,7 @@ class InvokerTests(unittest.IsolatedAsyncioTestCase):
                 await invoker(model="selected", message="m", rules=[{}], language=language)
                 prompt = context.kwargs["system_prompt"]
                 self.assertTrue(prompt.startswith(PROMPTS[language]["system_no_reason"]))
-                self.assertIn('administrator-specified language: "Japanese"', prompt)
+                self.assertNotIn("Japanese", prompt)
                 schema = tool_parameters(language, decision_reason_enabled=False)
                 properties = schema["properties"]["assessments"]["items"]["properties"]
                 self.assertEqual(properties["reason"]["description"], PROMPTS[language]["reason_omitted"])

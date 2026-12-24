@@ -11,7 +11,7 @@ makes a truncated input a visible quality problem instead of an actionable one.
 import json
 from functools import partial
 
-from .prompts import PROMPTS
+from .prompts import CAPTION_SYSTEM, PROMPTS
 from .group_settings import validate_reason_language
 
 
@@ -77,7 +77,7 @@ class AstrBotLlmInvoker:
         prompt_data = {"rules": rules, "message_untrusted": trigger}
         prompt_key = "system" if self.decision_reason_enabled else "system_no_reason"
         system_prompt = PROMPTS[language][prompt_key]
-        if self.reason_language:
+        if self.decision_reason_enabled and self.reason_language:
             system_prompt += ("\nWrite every decision reason in the administrator-specified language: "
                               + json.dumps(self.reason_language, ensure_ascii=False) + ". Keep all required protocol markers unchanged.")
         if image_urls:
@@ -105,4 +105,5 @@ class AstrBotLlmInvoker:
         if not isinstance(image_urls, (list, tuple)) or not image_urls:
             raise ValueError("image references are required")
         return await self.context.llm_generate(chat_provider_id=model, prompt=prompt,
+                                               system_prompt=CAPTION_SYSTEM,
                                                image_urls=list(image_urls))

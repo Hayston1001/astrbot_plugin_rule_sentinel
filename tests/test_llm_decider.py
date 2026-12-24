@@ -255,7 +255,7 @@ class LlmDeciderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, "rejected")
         self.assertEqual(audit["response_status"], "invalid_assessment_tool")
         self.assertEqual(audit["detail_version"], 1)
-        self.assertEqual(audit["prompt_version"], 4)
+        self.assertEqual(audit["prompt_version"], 5)
         self.assertRegex(audit["input_hash"], r"^[0-9a-f]{64}$")
         self.assertEqual(audit["protocol"]["tool_names"], ["wrong_tool"])
         self.assertEqual(audit["protocol"]["argument_types"], ["dict"])
